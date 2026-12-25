@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+._*
+
+# Xcode 个人设置
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.xcscmblueprint
+
+# 构建产物、归档和测试结果
+build/
+DerivedData/
+.OranpageBuild/
+*.xcarchive/
+*.xcresult/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+
+# Swift Package Manager 本地缓存
+.build/
+
+# 本地密钥和签名文件
+.env
+.env.*
+!.env.example
+Secrets.xcconfig
+*.local.xcconfig
+*.p8
+*.p12
+*.mobileprovision
+*.provisionprofile
