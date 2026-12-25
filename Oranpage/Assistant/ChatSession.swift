@@ -1,0 +1,109 @@
+import SwiftUI
+import Combine
+import CoreData
+
+@MainActor
+final class ChatSession: ObservableObject {
+    @Published var selected: UUID?
+    @Published var draft = ""
+    @Published var reference: Reference?
+    @Published var extra: UUID?
+    @Published var thinking = false
+    @Published var running = false
+    @Published var partial = ""
+    @Published var problem: String?
+    private var task: Task<Void, Never>?
+
+    func switchTo(_ thread: Entry?) {
+        guard !running else { return }
+        selected = thread?.uid
+        reference = nil
+        extra = nil
+        draft = ""
+        problem = nil
+    }
+
+    func stop() { task?.cancel() }
+
+    func send(project: Entry, current: Entry?, library: Library, provider: Provider, model: String) {
+        let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !running, !question.isEmpty else { return }
+        let key: String
+        do { key = try KeyStore.read(provider, cloud: library.cloud) }
+        catch { problem = error.localizedDescription; return }
+        guard !key.isEmpty else { problem = "请配置 \(provider.rawValue) 的 API Key"; return }
+        let client = Completion(provider: provider, key: key)
+        let supportsImage = provider == .openAI || provider == .minimax ||
+            model.hasPrefix("kimi-k2.") || model.hasPrefix("qwen3.5") || model == "deepseek-flash"
+        let original = reference
+        let image = supportsImage ? reference?.image : nil
+        if image == nil, let reference, reference.text.isEmpty {
+            problem = "未识别到文字，请切换到支持图片的模型"
+            return
+        }
+
+        let thread = library.find(selected) ?? library.create(.chat, String(question.prefix(16)), in: project)
+        let id = thread.uid
+        selected = id
+        let initialName = thread.title
+        let quote = reference.map { $0.text.isEmpty ? "框选图片" : $0.text }
+        var messages = thread.messages
+        let first = messages.isEmpty
+        messages.append(Message(role: "user", content: question, quote: quote, document: current?.title))
+        thread.messages = messages
+        library.objectWillChange.send()
+        library.flush()
+        let main = current.map(ReadingSource.init)
+        let other = library.find(extra).flatMap {
+            $0.uid != current?.uid && $0.project == project.uid && library.visible($0) ? ReadingSource($0) : nil
+        }
+        let reasoning = thinking && provider.supportsThinking(model)
+        let generation = library.generation
+        draft = ""
+        reference = nil
+        problem = nil
+        running = true
+        task = Task {
+            defer {
+                partial = ""
+                running = false
+                task = nil
+            }
+            do {
+                if first, let title = try? await client.title(question: question),
+                   library.generation == generation, let chat = library.find(id), chat.title == initialName {
+                    library.rename(chat, to: title)
+                }
+                try Task.checkCancellation()
+                let (fragments, attachment) = await Task.detached(priority: .userInitiated) {
+                    let attachment = image ?? (supportsImage && quote == nil ? main?.preview() : nil)
+                    let primary = main.map { source in
+                        if source.kind == .image && attachment != nil { return "《\(source.title)》" }
+                        return source.excerpts(question: question, limit: quote == nil ? 4200 : 1800)
+                    }
+                    let parts = [primary, other?.excerpts(question: question, limit: 2000)]
+                    return (parts.compactMap { $0 }.joined(separator: "\n"), attachment)
+                }.value
+                try Task.checkCancellation()
+                guard library.generation == generation, let chat = library.find(id), library.visible(chat) else { return }
+                try await client.answer(model: model, thinking: reasoning, history: messages, context: fragments, image: attachment) {
+                    self.partial += $0
+                }
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+            guard library.generation == generation, let chat = library.find(id) else { return }
+            if !partial.isEmpty {
+                messages.append(Message(role: "assistant", content: partial, model: model))
+                chat.messages = messages
+                library.objectWillChange.send()
+                library.flush()
+            } else {
+                // Keep the unsent turn editable and avoid duplicating it on retry.
+                chat.messages = Array(messages.dropLast())
+                if draft.isEmpty { draft = question; reference = original }
+                library.flush()
+            }
+        }
+    }
+}

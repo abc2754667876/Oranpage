@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';font-src data:;img-src data:">
+<!-- dependencies -->
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;background:transparent;color:inherit;font:17px/1.78 -apple-system;overflow-wrap:anywhere}
+main{display:flow-root;max-width:810px;margin:auto;padding:24px clamp(20px,6vw,58px) 100px}
+body.reply{font-size:15px;line-height:1.6;overflow:hidden}
+.reply main{padding:0}
+main>:first-child{margin-top:0}
+main>:last-child{margin-bottom:0}
+h1,h2,h3,h4{line-height:1.35;letter-spacing:-.02em;margin:1.6em 0 .5em}
+h1{font-size:1.85em}h2{font-size:1.45em}h3{font-size:1.2em}
+p{margin:.8em 0}
+ul,ol{padding-inline-start:1.55em}li{margin:.3em 0}
+hr{border:none;border-top:1px solid #8885}
+a{color:inherit}
+img{max-width:100%}
+blockquote{border-left:3px solid #8888;padding-left:1em;margin:1em 0;opacity:.78}
+code,pre,textarea{font: .9em/1.65 ui-monospace,monospace}
+code,pre{background:#8882;border-radius:6px;padding:.16em .28em}
+pre{padding:.85em;overflow:auto}
+pre code{background:none;padding:0}
+table{border-collapse:collapse;display:block;overflow:auto}
+th,td{border:1px solid #8886;padding:.35em .7em}
+th{background:#8882}
+.katex-display{overflow:auto hidden;padding:4px 0}
+textarea{display:none;position:fixed;inset:0;width:100%;height:100%;resize:none;outline:none;border:0;background:transparent;color:inherit;padding:22px 6% 100px;font-size:16px}
+::selection{background:#8886}
+</style>
+</head>
+<body><main></main><textarea autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="文档源码"></textarea>
+<script>
+const article=document.querySelector('main'),editor=document.querySelector('textarea');
+const send=value=>window.webkit.messageHandlers.reader.postMessage(value);
+let mode='',math=[],restoring=false;
+function formula(level,pattern,start){
+  return {name:'math'+level,level,start(text){return text.search(start)},
+    tokenizer(text){
+      const match=text.match(pattern);
+      if(match)return {type:'math'+level,raw:match[0],text:match[0]};
+    },
+    renderer(token){
+      const i=math.push(token.text)-1;
+      return '<span data-equation="'+i+'"></span>';
+    }
+  };
+}
+marked.use({extensions:[
+  formula('block',/^(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\])(?:\n|$)/,/\$\$|\\\[/),
+  formula('inline',/^(?:\$\$[\s\S]+?\$\$|\$(?!\s)(?:\\.|[^$\n\\])+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\])/,/\$|\\[(\[]/)
+]});
+function position(){
+  const el=mode==='source'?editor:document.scrollingElement;
+  return el.scrollTop/Math.max(1,el.scrollHeight-el.clientHeight);
+}
+function display(text,next,offset,dark){
+  document.documentElement.style.colorScheme=dark?'dark':'light';
+  const source=next==='source';
+  mode=next;restoring=true;
+  document.body.className=next;
+  editor.style.display=source?'block':'none';
+  article.style.display=source?'none':'flow-root';
+  if(source){
+    if(editor.value!==text)editor.value=text;
+  }else{
+    math=[];
+    try {
+      article.innerHTML=DOMPurify.sanitize(marked.parse(text),{USE_PROFILES:{html:true},
+        FORBID_TAGS:['style','form','button','textarea','audio','video'],FORBID_ATTR:['style','id','name']});
+      for(const node of article.querySelectorAll('[data-equation]')){
+        const value=math[Number(node.dataset.equation)];
+        if(!value)continue;
+        const block=value.startsWith('$$')||value.startsWith('\\[');
+        const n=block||value.startsWith('\\')?2:1;
+        katex.render(value.trim().slice(n,-n),node,{displayMode:block,throwOnError:false,errorColor:'#888',trust:false,maxSize:30});
+      }
+    } catch { article.textContent=text; }
+  }
+  document.fonts.ready.then(()=>requestAnimationFrame(()=>{
+    const el=source?editor:document.scrollingElement;
+    el.scrollTop=offset*Math.max(0,el.scrollHeight-el.clientHeight);
+    restoring=false;
+    if(next==='reply')send({height:article.offsetHeight});
+  }));
+}
+new ResizeObserver(()=>{if(mode==='reply')send({height:article.offsetHeight})}).observe(article);
+editor.oninput=()=>send({text:editor.value});
+function selection(){
+  if(mode==='reply')return;
+  const s=mode==='source'?editor.value.substring(editor.selectionStart,editor.selectionEnd):getSelection().toString();
+  send({selection:s.slice(0,3000)});
+}
+document.onselectionchange=selection;
+editor.onselect=selection;
+let timer;
+window.onscroll=editor.onscroll=()=>{
+  if(mode==='reply'||restoring)return;
+  clearTimeout(timer);
+  timer=setTimeout(()=>send({offset:position()}),80);
+};
+</script>
+</body></html>

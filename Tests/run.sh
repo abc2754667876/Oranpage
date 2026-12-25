@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+test_dir="$(mktemp -d)"
+trap 'rm -rf "$test_dir"' EXIT
+xcrun swiftc -parse-as-library Oranpage/Library/*.swift Oranpage/Assistant/{Provider,Context,Completion,ChatSession}.swift Oranpage/Views/Desk.swift Tests/Checks.swift -o "$test_dir/checks"
+"$test_dir/checks"
