@@ -81,6 +81,7 @@ struct Branch: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var desk: Desk
     @State private var hover = false
+    private let disclosureWidth: CGFloat = 20
     private var expanded: Bool { desk.expanded.contains(item.uid) }
     var body: some View {
         HStack(spacing: 3) {
@@ -92,8 +93,10 @@ struct Branch: View {
                 } label: {
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .foregroundStyle(.secondary).frame(width: 20, height: 32).contentShape(Rectangle())
+                        .foregroundStyle(.secondary).frame(width: disclosureWidth, height: 32).contentShape(Rectangle())
                 }.accessibilityLabel(expanded ? "收起" : "展开")
+            } else if !searching {
+                Spacer().frame(width: disclosureWidth)
             }
             Button { desk.open(item, in: library) } label: {
                 HStack(spacing: 8) {
