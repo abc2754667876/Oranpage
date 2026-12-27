@@ -203,6 +203,7 @@ final class Library: ObservableObject {
         items.removeAll { ids.contains($0.uid) }
         ids.forEach { index[$0] = nil }
         removed.forEach(context.delete)
+        Task { await DocumentSearch.shared.remove(ids) }
         flush()
     }
 }

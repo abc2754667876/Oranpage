@@ -13,6 +13,7 @@ struct ReaderPane: View {
     @State private var rect = CGRect.zero
     @State private var busy = false
     @State private var selectedText = ""
+    @State private var visibleText = ""
     private var visual: Bool { entry.kind == .pdf || entry.kind == .image }
     private var quote: String { visual ? paper.selection : selectedText }
     private let timer = Timer.publish(every: 0.65, on: .main, in: .common).autoconnect()
@@ -91,13 +92,13 @@ struct ReaderPane: View {
                     }, select: { selectedText = $0 }, scroll: {
                         entry.offset = $0
                         library.scheduleSave()
-                    })
+                    }, visible: { visibleText = $0 })
                 }
                 if !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !selecting {
                     VStack {
                         HStack {
                             Spacer()
-                            Button { ask(Reference(text: quote)) } label: {
+                            Button { ask(Reference(text: quote, page: visual ? paper.selectionPage : nil)) } label: {
                                 Label("询问 AI", systemImage: "bubble.left")
                                     .font(.callout.weight(.medium)).padding(12)
                                     .foregroundStyle(Color.paper).background(Color.primary, in: Capsule())
@@ -113,8 +114,15 @@ struct ReaderPane: View {
         .overlay(alignment: .top) {
             if desk.secondary != nil && desk.current == entry.uid { Color.primary.frame(height: 2) }
         }
-        .onAppear { if entry.content.isEmpty { source = true } }
-        .onDisappear { library.flush() }
+        .onAppear {
+            if entry.content.isEmpty { source = true }
+            if visual {
+                desk.readingFocus[entry.uid] = { [weak controller = paper] in controller?.readingFocus() ?? .init() }
+            } else {
+                desk.readingFocus[entry.uid] = { [state = _visibleText] in ReadingFocus(text: state.wrappedValue) }
+            }
+        }
+        .onDisappear { desk.readingFocus[entry.uid] = nil; library.flush() }
     }
 
     private var region: some View {
@@ -129,18 +137,21 @@ struct ReaderPane: View {
             }.onEnded { _ in
                 defer { rect = .zero; selecting = false }
                 guard let image = paper.crop(rect) else { return }
+                let page = paper.readingFocus().page
                 busy = true
                 Task {
                     let text = await Task.detached { ReadingSource.recognize(image) }.value
                     busy = false
-                    ask(Reference(text: String(text.prefix(3000)), image: ReadingSource.jpeg(image)))
+                    ask(Reference(text: String(text.prefix(3000)), image: ReadingSource.jpeg(image), page: page))
                 }
             })
     }
 
     private func ask(_ ref: Reference) {
         desk.focus(entry.uid)
-        desk.session(entry.project).reference = ref
+        var reference = ref
+        reference.documentID = entry.uid
+        desk.session(entry.project).reference = reference
         desk.assistant = true
     }
 }

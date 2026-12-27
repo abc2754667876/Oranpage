@@ -25,7 +25,8 @@ final class ChatSession: ObservableObject {
 
     func stop() { task?.cancel() }
 
-    func send(project: Entry, current: Entry?, library: Library, provider: Provider, model: String) {
+    func send(project: Entry, current: Entry?, library: Library, provider: Provider, model: String,
+              focus: ReadingFocus = .init()) {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !running, !question.isEmpty else { return }
         let key: String
@@ -75,15 +76,24 @@ final class ChatSession: ObservableObject {
                     library.rename(chat, to: title)
                 }
                 try Task.checkCancellation()
-                let (fragments, attachment) = await Task.detached(priority: .userInitiated) {
-                    let attachment = image ?? (supportsImage && quote == nil ? main?.preview() : nil)
-                    let primary = main.map { source in
-                        if source.kind == .image && attachment != nil { return "《\(source.title)》" }
-                        return source.excerpts(question: question, limit: quote == nil ? 4200 : 1800)
-                    }
-                    let parts = [primary, other?.excerpts(question: question, limit: 2000)]
-                    return (parts.compactMap { $0 }.joined(separator: "\n"), attachment)
+                let attachment = await Task.detached(priority: .userInitiated) {
+                    image ?? (supportsImage && quote == nil ? main?.preview() : nil)
                 }.value
+                var parts: [String] = []
+                if let main {
+                    if main.kind == .image && attachment != nil { parts.append("《\(main.title)》") }
+                    else {
+                        let fromCurrent = original?.documentID == main.id
+                        var location = focus
+                        if fromCurrent, let page = original?.page { location.page = page }
+                        parts.append(try await DocumentSearch.shared.mainContext(main, question: question,
+                            focus: location, hasQuote: quote != nil, quote: fromCurrent ? original?.text : nil))
+                    }
+                }
+                if let other {
+                    parts.append(try await DocumentSearch.shared.excerpts(other, question: question, limit: 2000))
+                }
+                let fragments = parts.joined(separator: "\n")
                 try Task.checkCancellation()
                 guard library.generation == generation, let chat = library.find(id), library.visible(chat) else { return }
                 try await client.answer(model: model, thinking: reasoning, history: messages, context: fragments, image: attachment) {

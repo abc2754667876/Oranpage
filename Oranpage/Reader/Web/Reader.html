@@ -59,6 +59,17 @@ function position(){
   const el=mode==='source'?editor:document.scrollingElement;
   return el.scrollTop/Math.max(1,el.scrollHeight-el.clientHeight);
 }
+function visibleText(){
+  if(mode==='source'){
+    const center=(editor.scrollTop+editor.clientHeight/2)/Math.max(1,editor.scrollHeight);
+    const i=Math.floor(center*editor.value.length);
+    return editor.value.slice(Math.max(0,i-80),i+80);
+  }
+  const range=document.caretRangeFromPoint?.(innerWidth/2,innerHeight/2);
+  if(!range||!article.contains(range.startContainer))return '';
+  const node=range.startContainer,i=range.startOffset;
+  return (node.nodeValue||'').slice(Math.max(0,i-80),i+80);
+}
 function display(text,next,offset,dark){
   document.documentElement.style.colorScheme=dark?'dark':'light';
   const source=next==='source';
@@ -87,10 +98,11 @@ function display(text,next,offset,dark){
     el.scrollTop=offset*Math.max(0,el.scrollHeight-el.clientHeight);
     restoring=false;
     if(next==='reply')send({height:article.offsetHeight});
+    else send({visible:visibleText()});
   }));
 }
 new ResizeObserver(()=>{if(mode==='reply')send({height:article.offsetHeight})}).observe(article);
-editor.oninput=()=>send({text:editor.value});
+editor.oninput=()=>send({text:editor.value,visible:visibleText()});
 function selection(){
   if(mode==='reply')return;
   const s=mode==='source'?editor.value.substring(editor.selectionStart,editor.selectionEnd):getSelection().toString();
@@ -102,7 +114,7 @@ let timer;
 window.onscroll=editor.onscroll=()=>{
   if(mode==='reply'||restoring)return;
   clearTimeout(timer);
-  timer=setTimeout(()=>send({offset:position()}),80);
+  timer=setTimeout(()=>send({offset:position(),visible:visibleText()}),80);
 };
 </script>
 </body></html>

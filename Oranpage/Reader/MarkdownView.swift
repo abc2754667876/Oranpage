@@ -14,6 +14,7 @@ struct MarkdownView: NativeView {
     var edit: (String) -> Void = { _ in }
     var select: (String) -> Void = { _ in }
     var scroll: (Double) -> Void = { _ in }
+    var visible: (String) -> Void = { _ in }
     var height: (CGFloat) -> Void = { _ in }
     @Environment(\.colorScheme) private var theme
 
@@ -100,6 +101,7 @@ struct MarkdownView: NativeView {
             }
             if let selected = values["selection"] as? String { owner.select(selected) }
             if let offset = values["offset"] as? Double { owner.scroll(max(0, min(1, offset))) }
+            if let text = values["visible"] as? String { owner.visible(text) }
             if let height = values["height"] as? NSNumber { owner.height(CGFloat(height.doubleValue) + 2) }
         }
     }

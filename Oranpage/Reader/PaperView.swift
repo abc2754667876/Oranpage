@@ -96,6 +96,22 @@ final class PaperController: NSObject, ObservableObject, PDFPageOverlayViewProvi
         }
     }
 
+    var selectionPage: Int? {
+        guard let sheet = view.currentSelection?.pages.first else { return nil }
+        return view.document?.index(for: sheet)
+    }
+
+    func readingFocus() -> ReadingFocus {
+        let center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        guard let sheet = view.page(for: center, nearest: true), let document = view.document else { return .init() }
+        let bounds = sheet.bounds(for: .cropBox)
+        let visible = view.convert(view.bounds, to: sheet).intersection(bounds)
+        let offset = (bounds.maxY - visible.midY) / max(1, bounds.height)
+        let band = CGRect(x: visible.minX, y: visible.midY - 32, width: visible.width, height: 64)
+        let text = sheet.selection(for: band)?.string ?? ""
+        return ReadingFocus(page: document.index(for: sheet), offset: max(0, min(1, offset)), text: text)
+    }
+
     func go(_ index: Int) {
         guard index >= 0, index < count, let page = view.document?.page(at: index) else { return }
         view.go(to: page)

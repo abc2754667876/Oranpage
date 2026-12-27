@@ -203,7 +203,8 @@ struct ChatPanel: View {
     }
 
     private func send() {
-        session.send(project: project, current: current, library: library, provider: provider, model: model)
+        session.send(project: project, current: current, library: library, provider: provider, model: model,
+                     focus: current.flatMap { desk.readingFocus[$0.uid]?() } ?? .init())
     }
 }
 

@@ -21,6 +21,7 @@ final class Desk: ObservableObject {
     var parent: Entry?
     var renaming: Entry?
     var creating = Kind.project
+    var readingFocus: [UUID: () -> ReadingFocus] = [:]
     private var sessions: [UUID: ChatSession] = [:]
     func session(_ project: UUID) -> ChatSession {
         if let session = sessions[project] { return session }
@@ -139,6 +140,8 @@ final class Desk: ObservableObject {
                 if container == nil { container = library.create(.project, name) }
                 guard let container, library.find(container.uid) != nil else { return }
                 let item = library.create(kind, name, in: container, text: text, data: data.isEmpty ? nil : data)
+                let source = ReadingSource(item)
+                Task(priority: .utility) { await DocumentSearch.shared.prepare(source) }
                 if first == nil { first = item }
             } catch { library.error = url.lastPathComponent + "\n" + error.localizedDescription }
         }
