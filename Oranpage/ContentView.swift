@@ -56,7 +56,7 @@ struct ContentView: View {
 struct Workspace: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var desk: Desk
-    private var active: Entry? { library.find(desk.current) }
+    private var active: Entry? { library.find(desk.current ?? desk.primary ?? desk.secondary) }
     private var project: Entry? { library.find(active?.project) }
     private var folder: Entry? {
         guard let active else { return nil }
@@ -67,26 +67,7 @@ struct Workspace: View {
         GeometryReader { proxy in
             let narrow = proxy.size.width < 560
             HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    if !desk.tabs.isEmpty { TabStrip() }
-                    if let left = library.find(desk.primary), left.kind.isDocument {
-                        GeometryReader { area in
-                            let layout = area.size.width >= 610 ? AnyLayout(HStackLayout(spacing: 0)) :
-                                AnyLayout(VStackLayout(spacing: 0))
-                            layout {
-                                ReaderPane(entry: left).id(left.uid)
-                                if let right = library.find(desk.secondary) {
-                                    Rectangle().fill(.separatorColor)
-                                        .frame(width: area.size.width >= 610 ? 1 : nil,
-                                               height: area.size.width >= 610 ? nil : 1)
-                                    ReaderPane(entry: right).id(right.uid)
-                                }
-                            }
-                        }
-                    } else {
-                        Directory(folder: folder)
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                ReadingArea()
                 if desk.assistant, !narrow, let project {
                     ChatPanel(project: project, session: desk.session(project.uid))
                         .id(project.uid)
@@ -107,27 +88,18 @@ struct Workspace: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if let folder {
-                ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let folder {
                     Menu { NewItems(folder: folder) } label: { Label("添加", systemImage: "plus") }
-                    if active?.kind.isDocument == true {
-                        if desk.secondary != nil {
-                            Button {
-                                if desk.rightFocused { desk.primary = desk.secondary }
-                                desk.secondary = nil
-                                desk.rightFocused = false
-                            } label: { Label("合并分栏", systemImage: "rectangle") }
-                        } else {
-                            Menu {
-                                ForEach(library.items.filter { $0.kind.isDocument && $0.uid != desk.primary && library.visible($0) },
-                                        id: \.uid) { item in
-                                    Button { desk.open(item, in: library, split: true) } label: {
-                                        Label(item.title, systemImage: item.kind.icon)
-                                    }
-                                }
-                            } label: { Label("分栏查看", systemImage: "rectangle.split.2x1") }
-                        }
-                    }
+                }
+                if desk.isSplit {
+                    Button { desk.merge() } label: { Label("合并分栏", systemImage: "rectangle") }
+                        .help("合并分栏")
+                } else if desk.location != .trash {
+                    Button { desk.split() } label: { Label("向右分栏", systemImage: "rectangle.split.2x1") }
+                        .help(active?.kind.isDocument == true ? "将当前标签移到右栏" : "在右侧打开空栏")
+                }
+                if folder != nil {
                     Button { withAnimation { desk.assistant.toggle() } } label: {
                         Label("AI 对话", systemImage: desk.assistant ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
                     }.keyboardShortcut("j", modifiers: .command)
@@ -139,14 +111,12 @@ struct Workspace: View {
 
 private struct ResizableAssistant: ViewModifier {
     let availableWidth: CGFloat
-    private let dividerWidth: CGFloat = 1
     @SceneStorage("assistantWidth") private var preferredWidth: Double?
     @GestureState private var drag: CGFloat?
-    @State private var hovering = false
 
     private func width(after translation: CGFloat) -> CGFloat {
         let minimum: CGFloat = 282
-        let maximum = max(minimum, availableWidth - dividerWidth - 280)
+        let maximum = max(minimum, availableWidth - PaneDivider.thickness - 280)
         let initial = preferredWidth ?? min(420, availableWidth * 0.34)
         // 窗口缩小后，从当前可见的宽度开始拖动。
         let start = min(maximum, max(minimum, initial))
@@ -156,83 +126,13 @@ private struct ResizableAssistant: ViewModifier {
     func body(content: Content) -> some View {
         let panelWidth = width(after: drag ?? 0)
         HStack(spacing: 0) {
-            divider
-                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .updating($drag) { value, state, _ in state = value.translation.width }
-                    .onEnded { value in preferredWidth = width(after: value.translation.width) })
-                .accessibilityElement()
-                .accessibilityLabel("AI 对话宽度")
-                .accessibilityValue("\(Int(panelWidth)) 点")
-                .accessibilityAdjustableAction { direction in
-                    switch direction {
-                    case .increment: preferredWidth = width(after: -24)
-                    case .decrement: preferredWidth = width(after: 24)
-                    @unknown default: break
-                    }
-                }
-                .frame(width: dividerWidth)
-                .zIndex(1)
+            PaneDivider(axis: .horizontal, drag: $drag, label: "AI 对话宽度", length: panelWidth,
+                        trailing: true) { preferredWidth = width(after: $0) }
             content.frame(width: panelWidth)
         }
-    }
-
-    @ViewBuilder private var divider: some View {
-        let active = hovering || drag != nil
-        let line = Rectangle()
-            .fill(active ? Color.accentColor : .separatorColor)
-            .frame(width: active ? 2 : dividerWidth)
-        #if os(macOS)
-        let handle = line.frame(width: 11).contentShape(Rectangle())
-        if #available(macOS 15, *) {
-            handle.pointerStyle(.columnResize).onHover { hovering = $0 }
-        } else {
-            handle.onHover { inside in
-                hovering = inside
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }.onDisappear {
-                if hovering { NSCursor.pop() }
-            }
-        }
-        #else
-        line.frame(width: 24).contentShape(Rectangle())
-        #endif
     }
 }
 
 extension ShapeStyle where Self == Color {
     static var separatorColor: Color { .primary.opacity(0.14) }
-}
-
-struct TabStrip: View {
-    @EnvironmentObject private var library: Library
-    @EnvironmentObject private var desk: Desk
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(desk.tabs, id: \.self) { id in
-                        if let entry = library.find(id) {
-                            HStack(spacing: 6) {
-                                Button { desk.open(entry, in: library) } label: {
-                                    Label(entry.title, systemImage: entry.kind.icon).lineLimit(1)
-                                        .frame(maxWidth: 170)
-                                }
-                                Button { desk.close(id, in: library) } label: {
-                                    Image(systemName: "xmark").font(.caption).frame(width: 22, height: 26)
-                                }.accessibilityLabel("关闭标签页")
-                            }
-                            .font(.callout)
-                            .buttonStyle(.plain)
-                            .padding(.leading, 10).padding(.trailing, 3).padding(.vertical, 3)
-                            .background(.primary.opacity(id == desk.current ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 8))
-                            .contextMenu { ItemActions(item: entry) }
-                            .id(id)
-                        }
-                    }
-                }.padding(.horizontal, 12).padding(.vertical, 6)
-            }
-            .onChange(of: desk.current) { id in if let id { proxy.scrollTo(id) } }
-        }
-        Divider()
-    }
 }

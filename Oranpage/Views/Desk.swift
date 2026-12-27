@@ -5,11 +5,14 @@ import Combine
 @MainActor
 final class Desk: ObservableObject {
     enum Location { case recent, trash, library }
+    enum Pane { case primary, secondary }
     @Published var location = Location.recent
-    @Published var primary: UUID?
-    @Published var secondary: UUID?
-    @Published var rightFocused = false
-    @Published var tabs: [UUID] = []
+    @Published private(set) var primary: UUID?
+    @Published private(set) var secondary: UUID?
+    @Published private(set) var isSplit = false
+    @Published private(set) var focusedPane = Pane.primary
+    @Published private(set) var tabs: [UUID] = []
+    @Published private var secondaryIDs = Set<UUID>()
     @Published var expanded = Set<UUID>()
     @Published var settings = false
     @Published var assistant = false
@@ -21,7 +24,7 @@ final class Desk: ObservableObject {
     var parent: Entry?
     var renaming: Entry?
     var creating = Kind.project
-    var readingFocus: [UUID: () -> ReadingFocus] = [:]
+    var readingFocus: [UUID: (owner: Namespace.ID, read: () -> ReadingFocus)] = [:]
     private var sessions: [UUID: ChatSession] = [:]
     func session(_ project: UUID) -> ChatSession {
         if let session = sessions[project] { return session }
@@ -29,7 +32,9 @@ final class Desk: ObservableObject {
         sessions[project] = session
         return session
     }
-    var current: UUID? { rightFocused ? secondary : primary }
+    var current: UUID? { focusedPane == .secondary ? secondary : primary }
+    var primaryTabs: [UUID] { tabs.filter { !secondaryIDs.contains($0) } }
+    var secondaryTabs: [UUID] { tabs.filter { secondaryIDs.contains($0) } }
     var namePrompt: String {
         if renaming != nil { return "重命名" }
         switch creating {
@@ -39,22 +44,77 @@ final class Desk: ObservableObject {
         }
     }
 
+    private func showSingle(_ id: UUID?) {
+        primary = id
+        secondary = nil
+        secondaryIDs.removeAll()
+        isSplit = false
+        focusedPane = .primary
+    }
+
+    func split() {
+        guard !isSplit else { return }
+        isSplit = true
+        if let primary, tabs.contains(primary) {
+            secondaryIDs.insert(primary)
+            secondary = primary
+            self.primary = primaryTabs.last
+        }
+        focusedPane = .secondary
+    }
+
+    func merge() {
+        showSingle(current ?? primary ?? secondary)
+    }
+
     func navigate(_ place: Location) {
         location = place
-        primary = nil
-        secondary = nil
-        rightFocused = false
+        showSingle(nil)
         assistant = false
         pushed = true
     }
 
     func focus(_ uid: UUID) {
-        rightFocused = uid == secondary
+        if uid == secondary { focusedPane = .secondary }
+        else if uid == primary { focusedPane = .primary }
+    }
+
+    func focus(_ pane: Pane) {
+        if isSplit { focusedPane = pane }
+    }
+
+    func moveTab(_ id: UUID, to pane: Pane, before target: UUID?) {
+        guard tabs.contains(id), pane == .primary || isSplit else { return }
+        let destination = pane == .primary ? primaryTabs : secondaryTabs
+        if let target, target == id || !destination.contains(target) { return }
+        let source = destination.firstIndex(of: id)
+        if let source, destination.dropFirst(source + 1).first == target { return }
+        var ordered = tabs.filter { $0 != id }
+        if let target, let index = ordered.firstIndex(of: target) {
+            ordered.insert(id, at: index)
+        } else if let last = destination.last, let index = ordered.firstIndex(of: last) {
+            ordered.insert(id, at: index + 1)
+        } else {
+            ordered.append(id)
+        }
+        tabs = ordered
+        guard source == nil else { return }
+        if pane == .secondary {
+            secondaryIDs.insert(id)
+            if primary == id { primary = primaryTabs.last }
+            secondary = id
+        } else {
+            secondaryIDs.remove(id)
+            if secondary == id { secondary = secondaryTabs.last }
+            primary = id
+        }
+        focusedPane = pane
+        location = .library
     }
 
     func open(_ item: Entry, in library: Library, split: Bool = false) {
         guard library.visible(item) else { return }
-        if library.find(current)?.project != item.project { assistant = false }
+        if library.find(current ?? primary ?? secondary)?.project != item.project { assistant = false }
         location = .library
         pushed = true
         var folder = item.parent
@@ -64,23 +124,23 @@ final class Desk: ObservableObject {
         }
         if item.kind.isContainer {
             expanded.insert(item.uid)
-            secondary = nil
-            primary = item.uid
-            rightFocused = false
+            showSingle(item.uid)
             return
         }
         guard item.kind.isDocument else { return }
-        if !tabs.contains(item.uid) { tabs.append(item.uid) }
-        if split, let primary, library.find(primary)?.kind.isDocument == true, primary != item.uid {
-            secondary = item.uid
-            rightFocused = true
-        } else if primary == item.uid || secondary == item.uid {
-            focus(item.uid)
-        } else if rightFocused {
+        let isNew = !tabs.contains(item.uid)
+        if isNew { tabs.append(item.uid) }
+        let openInSplit = split && primary != item.uid && library.find(primary)?.kind.isDocument == true
+        if openInSplit { isSplit = true }
+        if openInSplit || (isNew && focusedPane == .secondary) {
+            secondaryIDs.insert(item.uid)
+        }
+        if secondaryIDs.contains(item.uid) {
             secondary = item.uid
         } else {
             primary = item.uid
         }
+        focus(item.uid)
         item.opened = Date()
         library.objectWillChange.send()
         library.scheduleSave()
@@ -88,11 +148,15 @@ final class Desk: ObservableObject {
 
     func close(_ id: UUID, in library: Library) {
         tabs.removeAll { $0 == id }
-        if id == secondary { secondary = nil; rightFocused = false }
+        secondaryIDs.remove(id)
+        if id == secondary {
+            if let next = secondaryTabs.last { secondary = next }
+            else if let primary { showSingle(primary) }
+            else { navigate(.recent) }
+        }
         if id == primary {
-            primary = secondary ?? tabs.last
-            secondary = nil
-            rightFocused = false
+            if let next = primaryTabs.last { primary = next }
+            else { showSingle(secondary) }
             if primary == nil { navigate(.recent) }
         }
     }
@@ -100,7 +164,8 @@ final class Desk: ObservableObject {
     func clean(_ library: Library) {
         let valid: (UUID) -> Bool = { library.find($0).map(library.visible) == true }
         tabs.removeAll { !valid($0) }
-        if let right = secondary, !valid(right) { secondary = nil; rightFocused = false }
+        secondaryIDs.formIntersection(tabs)
+        if let right = secondary, !valid(right) { close(right, in: library) }
         if let left = primary, !valid(left) { close(left, in: library) }
     }
 

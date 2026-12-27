@@ -8,6 +8,7 @@ struct ReaderPane: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var desk: Desk
     @StateObject private var paper = PaperController()
+    @Namespace private var focusID
     @State private var source = false
     @State private var selecting = false
     @State private var rect = CGRect.zero
@@ -21,7 +22,7 @@ struct ReaderPane: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                if desk.secondary != nil {
+                if desk.isSplit {
                     Button { desk.focus(entry.uid) } label: {
                         Text(entry.title).lineLimit(1).font(.callout.weight(.medium))
                             .foregroundStyle(desk.current == entry.uid ? .primary : .secondary)
@@ -112,17 +113,21 @@ struct ReaderPane: View {
             .simultaneousGesture(TapGesture().onEnded { desk.focus(entry.uid) })
         }
         .overlay(alignment: .top) {
-            if desk.secondary != nil && desk.current == entry.uid { Color.primary.frame(height: 2) }
+            if desk.isSplit && desk.current == entry.uid { Color.primary.frame(height: 2) }
         }
         .onAppear {
             if entry.content.isEmpty { source = true }
             if visual {
-                desk.readingFocus[entry.uid] = { [weak controller = paper] in controller?.readingFocus() ?? .init() }
+                desk.readingFocus[entry.uid] = (focusID, { [weak controller = paper] in controller?.readingFocus() ?? .init() })
             } else {
-                desk.readingFocus[entry.uid] = { [state = _visibleText] in ReadingFocus(text: state.wrappedValue) }
+                desk.readingFocus[entry.uid] = (focusID, { [state = _visibleText] in ReadingFocus(text: state.wrappedValue) })
             }
         }
-        .onDisappear { desk.readingFocus[entry.uid] = nil; library.flush() }
+        .onDisappear {
+            // 跨栏移动时，新阅读器可能先于旧阅读器消失完成注册。
+            if desk.readingFocus[entry.uid]?.owner == focusID { desk.readingFocus[entry.uid] = nil }
+            library.flush()
+        }
     }
 
     private var region: some View {
