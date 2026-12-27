@@ -10,6 +10,8 @@ struct ChatPanel: View {
     @AppStorage("vendor") private var vendor = Provider.openAI.rawValue
     @AppStorage("model") private var model = Provider.openAI.models[0]
     @State private var settings = false
+    @State private var showingHistory = false
+    @State private var hoveredChat: UUID?
     @State private var rename = false
     @State private var title = ""
     @State private var remove = false
@@ -58,30 +60,92 @@ struct ChatPanel: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            Menu {
-                if let thread {
+            if let thread {
+                Menu {
                     Button { title = thread.title; rename = true } label: { Label("重命名", systemImage: "pencil") }
                     Button(role: .destructive) { remove = true } label: { Label("删除对话", systemImage: "trash") }
-                    Divider()
-                }
-                ForEach(library.chats(project.uid), id: \.uid) { chat in
-                    Button { session.switchTo(chat) } label: {
-                        Label(chat.title, systemImage: chat.uid == session.selected ? "checkmark" : "bubble.left")
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(thread.title).font(.headline).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption).fixedSize().accessibilityHidden(true)
                     }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(thread?.title ?? "新对话").font(.headline).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption)
-                }
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).disabled(session.running)
+                .menuStyle(.button).menuIndicator(.hidden).disabled(session.running)
+            } else {
+                Text("新对话").font(.headline).lineLimit(1)
+            }
             Spacer(minLength: 0)
+            Button { showingHistory = true } label: {
+                if #available(macOS 15, iOS 18, *) {
+                    Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90")
+                } else {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+            }
+            .accessibilityLabel("历史对话").help("历史对话").disabled(session.running)
+            .popover(isPresented: $showingHistory, arrowEdge: .bottom) { history }
             Button { session.switchTo(nil); focused = true } label: { Image(systemName: "square.and.pencil") }
                 .accessibilityLabel("新对话").help("新对话").disabled(session.running)
             Button { desk.assistant = false } label: { Image(systemName: "xmark") }
                 .accessibilityLabel("关闭对话")
         }
         .buttonStyle(.plain).padding(.horizontal, 16).frame(height: modal ? 58 : 46)
+    }
+
+    private var history: some View {
+        let chats = library.chats(project.uid)
+        return VStack(spacing: 0) {
+            HStack {
+                Text("历史对话").font(.headline)
+                Spacer()
+                Button { showingHistory = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("关闭历史对话")
+            }.padding(.horizontal, 16).frame(height: 44)
+            Divider()
+            if chats.isEmpty {
+                Text("暂无历史对话").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(chats, id: \.uid) { chat in
+                            historyRow(chat)
+                        }
+                    }.padding(8)
+                }
+                .onDisappear { hoveredChat = nil }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 320, height: min(400, max(130, 60 + CGFloat(chats.count) * 56)))
+        #else
+        .frame(idealWidth: 340, idealHeight: 400)
+        .presentationDetents([.medium, .large])
+        #endif
+    }
+
+    private func historyRow(_ chat: Entry) -> some View {
+        let selected = chat.uid == session.selected
+        return Button {
+            if !selected { session.switchTo(chat) }
+            showingHistory = false
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(chat.title).lineLimit(1)
+                    Text(chat.modified.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .padding(.horizontal, 10).frame(minHeight: 52)
+            .background(.primary.opacity(hoveredChat == chat.uid ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { inside in hoveredChat = inside ? chat.uid : nil }
     }
 
     private var conversation: some View {
