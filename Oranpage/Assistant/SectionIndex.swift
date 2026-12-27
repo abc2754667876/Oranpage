@@ -71,8 +71,8 @@ struct SectionHeading {
         return headings
     }
 
-    static func requested(in headings: [SectionHeading], question: String) -> Int? {
-        let text = ReadingQuery.normalize(question)
+    static func requested(in headings: [SectionHeading], query: ReadingQuery) -> Int? {
+        let text = query.text
         var candidates: [(index: Int, alias: String)] = []
         for (index, heading) in headings.enumerated() {
             let title = name(heading.title)
@@ -82,11 +82,8 @@ struct SectionHeading {
                 if alias.first?.isASCII == true {
                     let pattern = "(?<![a-z])" + NSRegularExpression.escapedPattern(for: alias) + "(?![a-z])"
                     guard text.range(of: pattern, options: .regularExpression) != nil else { continue }
-                } else if alias.count == 2 && text != alias {
-                    // A generic question about a method/result should not force a section summary.
-                    guard ["部分", "章节", "一节", "这节", "在哪", "在第", "位于", "章", "节"].contains(where: {
-                        text.contains(alias + $0) || text.contains($0 + alias)
-                    }) else { continue }
+                } else if alias.count == 2 && !query.requestsShortTitle(alias) {
+                    continue
                 }
                 candidates.append((index, alias))
                 break
@@ -103,7 +100,7 @@ struct SectionExcerpt {
     let pages: [Int: PassageStore.Page]
     let pdf: Bool
 
-    func render(_ db: PassageStore, start: Int, baseLimit: Int, summaryLimit: Int?) throws -> String? {
+    func render(_ db: PassageStore, start: Int, baseLimit: Int, sectionLimit: Int?) throws -> String? {
         let heading = headings[start]
         let end = headings.dropFirst(start + 1).first { $0.level <= heading.level }
         let range = heading.key..<(end?.key ?? Int.max)
@@ -114,7 +111,7 @@ struct SectionExcerpt {
             pages[$0]?.pending == true
         }
         // Keep the normal budget when the end is uncertain or OCR is pending.
-        let limit = end != nil && !incomplete ? summaryLimit ?? baseLimit : baseLimit
+        let limit = end != nil && !incomplete ? sectionLimit ?? baseLimit : baseLimit
         var header = "【章节】\(heading.title)"
         if pdf {
             let span = firstPage == lastPage ? String(firstPage + 1) : "\(firstPage + 1)–\(lastPage + 1)"

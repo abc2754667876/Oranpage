@@ -90,11 +90,11 @@ actor DocumentSearch {
     func mainContext(_ source: ReadingSource, question: String, focus: ReadingFocus = .init(),
                      hasQuote: Bool = false, quote: String? = nil) throws -> String {
         try excerpts(source, question: question, limit: hasQuote ? 1800 : 4200,
-                     focus: focus, quote: quote, summaryLimit: hasQuote ? nil : 24_000)
+                     focus: focus, quote: quote, sectionLimit: hasQuote ? nil : 24_000)
     }
 
     func excerpts(_ source: ReadingSource, question: String, limit: Int, focus: ReadingFocus = .init(),
-                  quote: String? = nil, summaryLimit: Int? = nil) throws -> String {
+                  quote: String? = nil, sectionLimit: Int? = nil) throws -> String {
         let query = ReadingQuery(question)
         let db = try store(source)
         let pages = try db.pages()
@@ -112,10 +112,10 @@ actor DocumentSearch {
         let updated = try pages.values.contains(where: { $0.pending }) ? db.pages() : pages
         if query.pages.isEmpty, query.references.isEmpty, query.sectionRequest {
             let headings = try db.headings()
-            if let start = SectionHeading.requested(in: headings, question: question) {
+            if let start = SectionHeading.requested(in: headings, query: query) {
                 let section = SectionExcerpt(headings: headings, pages: updated, pdf: source.kind == .pdf)
-                let extended = query.summary && quote == nil ? summaryLimit : nil
-                if let text = try section.render(db, start: start, baseLimit: limit, summaryLimit: extended) {
+                let extended = query.fullSection && quote == nil ? sectionLimit : nil
+                if let text = try section.render(db, start: start, baseLimit: limit, sectionLimit: extended) {
                     return "《\(source.title)》\n" + text
                 }
             }

@@ -2,15 +2,17 @@ import Foundation
 
 /// The same normalization is used when indexing passages and parsing questions.
 struct ReadingQuery {
+    let text: String
     var pages: [Int] = []  // One-based PDF viewer numbers.
     let references: [String]
     let terms: [String]
     let overview: Bool
-    let summary: Bool
+    let translation: Bool
+    let fullSection: Bool
     let sectionRequest: Bool
 
     init(_ question: String) {
-        let text = Self.normalize(question)
+        text = Self.normalize(question)
         let numbers = #"(\d{1,7})(?:\s*(?:页\s*)?(?:[-–—~至到]|to)\s*(?:第\s*)?(\d{1,7}))?"#
         let pattern = #"(?:第\s*)?"# + numbers + #"\s*页|(?<![a-z])(?:pages?|pp?)\.?\s*"# + numbers + #"(?!\d)"#
         for match in Self.matches(pattern, text) {
@@ -27,10 +29,12 @@ struct ReadingQuery {
             if pages.count >= 12 { break }
         }
         references = Self.markers(text).mentions
-        summary = ["总结", "概括", "概述", "梳理", "归纳", "summary", "summarize", "summarise", "overview"]
+        let summary = ["总结", "概括", "概述", "梳理", "归纳", "summary", "summarize", "summarise", "overview"]
             .contains(where: text.contains)
-        sectionRequest = summary || ["第几页", "哪几页", "在哪页", "在哪一页", "which page", "what page",
-                                     "讲了什么", "主要内容", "介绍一下"].contains(where: text.contains)
+        translation = text.range(of: Self.translationPattern, options: .regularExpression) != nil
+        fullSection = summary || translation
+        sectionRequest = fullSection || ["第几页", "哪几页", "在哪页", "在哪一页", "which page", "what page",
+                                         "讲了什么", "主要内容", "介绍一下"].contains(where: text.contains)
         overview = summary || ["全文", "创新点", "主要贡献"].contains(where: text.contains)
         var words = Self.tokens(text)
         // Local bilingual query expansion for common paper terminology.
@@ -40,6 +44,21 @@ struct ReadingQuery {
         }
         var seen = Set<String>()
         terms = Array(words.filter { $0.count > 1 && !Self.stop.contains($0) && seen.insert($0).inserted }.prefix(64))
+    }
+
+    private static let translationPattern =
+        #"翻译|译成|译为|翻成|译一下|译出|译文|中译|英译|(?<![a-z])translat(?:e|ing|ion of)(?![a-z])"#
+
+    // A short title can also be a common verb, as in “翻译作者讨论的这句话”.
+    func requestsShortTitle(_ title: String) -> Bool {
+        let compact = text.filter { !$0.isWhitespace }
+        if compact == title { return true }
+        if ["部分", "章节", "一节", "这节", "在哪", "在第", "位于", "章", "节"].contains(where: {
+            compact.contains(title + $0) || compact.contains($0 + title)
+        }) { return true }
+        guard translation else { return false }
+        let pattern = NSRegularExpression.escapedPattern(for: title) + #"\s*(?:[。！？.!?]*$|"# + Self.translationPattern + ")"
+        return text.range(of: pattern, options: .regularExpression) != nil
     }
 
     private static let glossary = [

@@ -121,10 +121,54 @@ func searchChecks(db: Library, directory: URL) async throws {
     precondition(indexed.lowercased().contains("rainbow") && !indexed.contains("仍在识别"), indexed)
     let chapterDoc = db.create(.markdown, "章节检索", in: project)
     try await sectionChecks(search, entry: chapterDoc)
-    await search.remove([text.uid, pdf.uid, scan.uid, chapterDoc.uid])
+    let lines = (1...110).map { "Observation \($0) shows how model mixing affects the outcome of the experiment." }
+    let translation = db.create(.pdf, "跨页翻译", in: project, data: makeDiscussionPaper(lines))
+    try await translationChecks(search, source: ReadingSource(translation), expected: lines)
+    await search.remove([text.uid, pdf.uid, scan.uid, chapterDoc.uid, translation.uid])
     let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
     precondition(files.isEmpty)
     print("全文检索、阅读区域、跨语言关键词、指定页码和编号、上下文预算、OCR、索引更新及清理通过")
+}
+
+private func makeDiscussionPaper(_ lines: [String]) -> Data {
+    let output = NSMutableData()
+    var bounds = CGRect(x: 0, y: 0, width: 600, height: 800)
+    let pdf = CGContext(consumer: CGDataConsumer(data: output)!, mediaBox: &bounds, nil)!
+    let pages: [[String]] = [
+        ["Results", "Earlier material mentions Discussion.", "Discussion"] + Array(lines.prefix(55)),
+        Array(lines.suffix(55)) + ["The final sentence.", "Methods", "Unrelated material."]
+    ]
+    for page in pages {
+        pdf.beginPDFPage(nil)
+        for (row, text) in page.enumerated() {
+            let line = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 10)])
+            pdf.textPosition = CGPoint(x: 25, y: 770 - CGFloat(row) * 13)
+            CTLineDraw(CTLineCreateWithAttributedString(line), pdf)
+        }
+        pdf.endPDFPage()
+    }
+    pdf.closePDF()
+    return output as Data
+}
+
+private func translationChecks(_ search: DocumentSearch, source: ReadingSource, expected: [String]) async throws {
+    let prompts = ["翻译一下这篇文献的讨论部分", "把 Discussion 译成中文", "翻译一下讨论", "把 讨论 译成中文",
+                   "Translate the Discussion section into Chinese."]
+    for prompt in prompts {
+        let context = try await search.mainContext(source, question: prompt, focus: .init(page: 1))
+        precondition(context.contains("【章节】Discussion（PDF 第 1–2 页）"), prompt)
+        precondition(!context.contains("节选") && !context.contains("Earlier") && !context.contains("Methods"))
+        precondition(context.hasSuffix("The final sentence.") && context.count <= 24_000 + "《跨页翻译》\n".count)
+        let observations = context.split(separator: "\n").filter { $0.hasPrefix("Observation ") }
+        precondition(observations.map(String.init) == expected)
+    }
+    let local = try await search.mainContext(source, question: "翻译作者讨论的这句话")
+    precondition(local.contains("【阅读位置】") && !local.contains("【章节】"))
+    let quoted = try await search.mainContext(source, question: prompts[0], hasQuote: true, quote: "model mixing")
+    precondition(quoted.count <= 1800 + "《跨页翻译》\n".count)
+    let page = try await search.mainContext(source, question: "翻译第 2 页的讨论部分")
+    precondition(page.contains("【指定位置】第 2 页") && page.count <= 4200 + "《跨页翻译》\n".count)
+    print("跨页章节翻译、中英文问法、正文顺序及选段和页码预算通过")
 }
 
 @MainActor
@@ -171,8 +215,8 @@ private func sectionChecks(_ search: DocumentSearch, entry: Entry) async throws 
     try db.insert(page: 14, label: "1171", text: "Last line.\nData availability\nSee Methods for details.")
     let headings = try db.headings()
     let section = SectionExcerpt(headings: headings, pages: try db.pages(), pdf: true)
-    let start = SectionHeading.requested(in: headings, question: question)!
-    let result = try section.render(db, start: start, baseLimit: 4200, summaryLimit: 24_000)!
+    let start = SectionHeading.requested(in: headings, query: ReadingQuery(question))!
+    let result = try section.render(db, start: start, baseLimit: 4200, sectionLimit: 24_000)!
     precondition(result.contains("PDF 第 12–15 页") && result.contains("标签 1168") && result.contains("标签 1171"))
     precondition(result.contains("Agent body") && result.contains("Study design") && result.contains("Evidence"))
     precondition(result.hasSuffix("Last line.") && !result.contains("See Methods"))
