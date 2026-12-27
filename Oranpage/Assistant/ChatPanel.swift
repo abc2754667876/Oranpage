@@ -153,7 +153,10 @@ struct ChatPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if let thread {
-                        Transcript(thread: thread, saved: $saved, project: project)
+                        Transcript(thread: thread, saved: $saved, project: project,
+                                   streamingMessages: session.streamingMessages) {
+                            proxy.scrollTo("end")
+                        }
                     } else {
                         VStack(spacing: 14) {
                             Image(systemName: "text.bubble").font(.system(size: 32, weight: .light))
@@ -167,14 +170,9 @@ struct ChatPanel: View {
                             }
                         }.padding(.top, 54).frame(maxWidth: .infinity)
                     }
-                    if session.running {
-                        if session.partial.isEmpty { ProgressView().controlSize(.small) }
-                        else { Text(verbatim: session.partial).textSelection(.enabled) }
-                    }
                     Color.clear.frame(height: 1).id("end")
                 }.padding(16)
             }
-            .onChange(of: session.partial.count / 10) { _ in proxy.scrollTo("end") }
             .onChange(of: session.running) { _ in proxy.scrollTo("end") }
             .onChange(of: session.selected) { _ in proxy.scrollTo("end") }
             .onAppear { if thread != nil { proxy.scrollTo("end") } }
@@ -276,10 +274,14 @@ private struct Transcript: View {
     @ObservedObject var thread: Entry
     @Binding var saved: UUID?
     let project: Entry
+    let streamingMessages: [Message]?
+    let scrollToEnd: () -> Void
     @EnvironmentObject private var library: Library
 
     var body: some View {
-        ForEach(thread.messages) { item in
+        let messages = streamingMessages ?? thread.messages
+        let lastID = messages.last?.id
+        ForEach(messages) { item in
             if item.role == "user" {
                 VStack(alignment: .trailing, spacing: 6) {
                     if let document = item.document { Text(document).font(.caption2).foregroundStyle(.secondary) }
@@ -290,26 +292,36 @@ private struct Transcript: View {
                 .padding(.leading, 24).frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    RenderedReply(text: item.content)
-                    HStack(spacing: 16) {
-                        Text(item.model ?? "").font(.caption).lineLimit(1)
-                        Spacer()
-                        Button {
-                            #if os(macOS)
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(item.content, forType: .string)
-                            #else
-                            UIPasteboard.general.string = item.content
-                            #endif
-                        } label: { Image(systemName: "doc.on.doc") }.accessibilityLabel("复制").help("复制")
-                        Button {
-                            library.create(.markdown, thread.title, in: project, text: item.content)
-                            saved = item.id
-                        } label: { Image(systemName: saved == item.id ? "checkmark" : "doc.badge.plus") }
-                        .accessibilityLabel("存为 Markdown").help("存为 Markdown")
-                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    RenderedReply(text: item.content) {
+                        if item.id == lastID { scrollToEnd() }
+                    }
+                    if item.id == streamingMessages?.last?.id {
+                        if item.content.isEmpty { ProgressView().controlSize(.small) }
+                    } else {
+                        replyActions(item)
+                    }
                 }
             }
         }
+    }
+
+    private func replyActions(_ item: Message) -> some View {
+        HStack(spacing: 16) {
+            Text(item.model ?? "").font(.caption).lineLimit(1)
+            Spacer()
+            Button {
+                #if os(macOS)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(item.content, forType: .string)
+                #else
+                UIPasteboard.general.string = item.content
+                #endif
+            } label: { Image(systemName: "doc.on.doc") }.accessibilityLabel("复制").help("复制")
+            Button {
+                library.create(.markdown, thread.title, in: project, text: item.content)
+                saved = item.id
+            } label: { Image(systemName: saved == item.id ? "checkmark" : "doc.badge.plus") }
+            .accessibilityLabel("存为 Markdown").help("存为 Markdown")
+        }.buttonStyle(.plain).foregroundStyle(.secondary)
     }
 }

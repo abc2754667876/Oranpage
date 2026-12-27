@@ -122,9 +122,17 @@ struct MarkdownView: NativeView {
 
 struct RenderedReply: View {
     let text: String
+    let onRender: () -> Void
     @State private var height: CGFloat = 34
+    @State private var renderedLength = 0
+
     var body: some View {
-        MarkdownView(text: text, height: { height = $0 })
-            .frame(height: height)
+        MarkdownView(text: text, height: {
+            height = $0
+            // 等 WebKit 测量完新增内容再滚动，单纯调整面板宽度时保留阅读位置。
+            renderedLength = text.utf8.count
+        })
+        .frame(height: height)
+        .onChange(of: renderedLength) { _ in onRender() }
     }
 }

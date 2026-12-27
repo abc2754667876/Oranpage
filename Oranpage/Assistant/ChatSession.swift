@@ -9,8 +9,8 @@ final class ChatSession: ObservableObject {
     @Published var reference: Reference?
     @Published var extra: UUID?
     @Published var thinking = false
-    @Published var running = false
-    @Published var partial = ""
+    @Published private(set) var streamingMessages: [Message]?
+    var running: Bool { streamingMessages != nil }
     @Published var problem: String?
     private var task: Task<Void, Never>?
 
@@ -63,11 +63,12 @@ final class ChatSession: ObservableObject {
         draft = ""
         reference = nil
         problem = nil
-        running = true
+        // 流式预览和保存后的回复共用同一个 ID，让对话列表保留已排版的视图。
+        var reply = Message(role: "assistant", content: "", model: model)
+        streamingMessages = messages + [reply]
         task = Task {
             defer {
-                partial = ""
-                running = false
+                streamingMessages = nil
                 task = nil
             }
             do {
@@ -96,15 +97,22 @@ final class ChatSession: ObservableObject {
                 let fragments = parts.joined(separator: "\n")
                 try Task.checkCancellation()
                 guard library.generation == generation, let chat = library.find(id), library.visible(chat) else { return }
+                var nextRefresh = ContinuousClock.now
                 try await client.answer(model: model, thinking: reasoning, history: messages, context: fragments, image: attachment) {
-                    self.partial += $0
+                    reply.content += $0
+                    // 合并逐字回调，避免每个字都触发 Markdown 和公式的完整排版。
+                    let now = ContinuousClock.now
+                    if now >= nextRefresh {
+                        self.streamingMessages = messages + [reply]
+                        nextRefresh = now + .milliseconds(80)
+                    }
                 }
             } catch {
                 if !Task.isCancelled { problem = error.localizedDescription }
             }
             guard library.generation == generation, let chat = library.find(id) else { return }
-            if !partial.isEmpty {
-                messages.append(Message(role: "assistant", content: partial, model: model))
+            if !reply.content.isEmpty {
+                messages.append(reply)
                 chat.messages = messages
                 library.objectWillChange.send()
                 library.flush()
