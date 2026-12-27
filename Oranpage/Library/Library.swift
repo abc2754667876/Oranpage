@@ -5,7 +5,9 @@ import Security
 
 @MainActor
 final class Library: ObservableObject {
-    @Published private(set) var items: [Entry] = []
+    @Published private(set) var items: [Entry] = [] {
+        didSet { imageIndexes.removeAll() }
+    }
     @Published private(set) var generation = UUID()
     @Published private(set) var cloud: Bool
     @Published private(set) var syncError: String?
@@ -16,6 +18,7 @@ final class Library: ObservableObject {
     private var subscriptions = Set<AnyCancellable>()
     private let storeURL: URL
     private var index: [UUID: Entry] = [:]
+    private var imageIndexes: [UUID: MarkdownImages.Index] = [:]
     var ready: Bool { container != nil }
 
     init(url: URL? = nil, sync: Bool? = nil) {
@@ -118,6 +121,14 @@ final class Library: ObservableObject {
 
     func find(_ id: UUID?) -> Entry? { id.flatMap { index[$0] } }
 
+    func markdownImages(for document: Entry) -> MarkdownImages {
+        // 滚动时会频繁更新阅读器，按项目复用目录索引。
+        let project = document.project
+        let images = imageIndexes[project] ?? MarkdownImages.Index(project: project, items: items)
+        imageIndexes[project] = images
+        return MarkdownImages(directory: document.parent ?? project, index: images)
+    }
+
     func visible(_ entry: Entry) -> Bool {
         var node = entry
         while node.trashed == nil {
@@ -178,6 +189,7 @@ final class Library: ObservableObject {
     func rename(_ item: Entry, to name: String) {
         item.title = unique(name, parent: item.parent, excluding: item.uid)
         item.modified = Date()
+        imageIndexes[item.project] = nil
         objectWillChange.send()
         flush()
     }
@@ -188,6 +200,7 @@ final class Library: ObservableObject {
             item.title = unique(item.title, parent: item.parent)
             item.trashed = nil
         }
+        imageIndexes[item.project] = nil
         objectWillChange.send()
         flush()
     }

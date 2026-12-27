@@ -97,6 +97,7 @@ struct Checks {
         precondition(copy.items.isEmpty && copy.find(id) == nil)
         print("文献层级、标签页、批注、阅读位置、对话、回收站通过")
 
+        markdownImageChecks(db: db)
         try await searchChecks(db: db, directory: dir)
 
         let token = try Completion.parse(#"data: {"choices":[{"delta":{"content":"你好"}}]}"#)

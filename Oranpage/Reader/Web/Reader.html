@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';font-src data:;img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';font-src data:;img-src data: oranpage-image:">
 <!-- dependencies -->
 <style>
 :root{color-scheme:light dark}
@@ -38,7 +38,7 @@ textarea{display:none;position:fixed;inset:0;width:100%;height:100%;resize:none;
 <script>
 const article=document.querySelector('main'),editor=document.querySelector('textarea');
 const send=value=>window.webkit.messageHandlers.reader.postMessage(value);
-let mode='',math=[],restoring=false;
+let mode='',math=[],restoring=false,revision=0;
 function formula(level,pattern,start){
   return {name:'math'+level,level,start(text){return text.search(start)},
     tokenizer(text){
@@ -71,6 +71,8 @@ function visibleText(){
   return (node.nodeValue||'').slice(Math.max(0,i-80),i+80);
 }
 function display(text,next,offset,dark){
+  const current=++revision;
+  clearTimeout(timer);
   document.documentElement.style.colorScheme=dark?'dark':'light';
   const source=next==='source';
   mode=next;restoring=true;
@@ -82,8 +84,17 @@ function display(text,next,offset,dark){
   }else{
     math=[];
     try {
-      article.innerHTML=DOMPurify.sanitize(marked.parse(text),{USE_PROFILES:{html:true},
-        FORBID_TAGS:['style','form','button','textarea','audio','video'],FORBID_ATTR:['style','id','name']});
+      const fragment=DOMPurify.sanitize(marked.parse(text),{USE_PROFILES:{html:true},RETURN_DOM_FRAGMENT:true,
+        FORBID_TAGS:['style','form','button','textarea','audio','video'],FORBID_ATTR:['style','id','name','srcset']});
+      if(next==='document'){
+        for(const img of fragment.querySelectorAll('img[src]')){
+          const src=img.getAttribute('src').trim();
+          if(!src||/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(src))continue;
+          // 避免重命名、删除或重新导入后 WebKit 复用旧图片。
+          img.src='oranpage-image://local/'+current+'?'+encodeURIComponent(src);
+        }
+      }
+      article.replaceChildren(fragment);
       for(const node of article.querySelectorAll('[data-equation]')){
         const value=math[Number(node.dataset.equation)];
         if(!value)continue;
@@ -93,7 +104,13 @@ function display(text,next,offset,dark){
       }
     } catch { article.textContent=text; }
   }
-  document.fonts.ready.then(()=>requestAnimationFrame(()=>{
+  // 图片的实际高度会改变滚动范围，加载完成后再恢复阅读位置。
+  const pending=next==='document'?[...article.querySelectorAll('img')].map(img=>{
+    img.loading='eager';
+    if(!img.complete)return new Promise(resolve=>{img.onload=img.onerror=resolve});
+  }):[];
+  Promise.all([document.fonts.ready,...pending]).then(()=>requestAnimationFrame(()=>{
+    if(current!==revision)return;
     const el=source?editor:document.scrollingElement;
     el.scrollTop=offset*Math.max(0,el.scrollHeight-el.clientHeight);
     restoring=false;

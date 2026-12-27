@@ -86,6 +86,7 @@ struct ReaderPane: View {
                     }
                 } else {
                     MarkdownView(text: entry.content, mode: source || entry.kind == .text ? "source" : "document",
+                                 images: !source && entry.kind == .markdown ? library.markdownImages(for: entry) : nil,
                                  offset: entry.offset, edit: { value in
                         entry.content = value
                         entry.modified = Date()

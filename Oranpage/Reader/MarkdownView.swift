@@ -21,6 +21,7 @@ typealias NativeView = UIViewRepresentable
 struct MarkdownView: NativeView {
     var text: String
     var mode = "reply"
+    var images: MarkdownImages?
     var offset: Double = 0
     var edit: (String) -> Void = { _ in }
     var select: (String) -> Void = { _ in }
@@ -44,6 +45,9 @@ struct MarkdownView: NativeView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "reader")
+        if mode != "reply" {
+            config.setURLSchemeHandler(context.coordinator.imageHandler, forURLScheme: "oranpage-image")
+        }
         #if os(iOS)
         let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
@@ -74,6 +78,7 @@ struct MarkdownView: NativeView {
         var lastText: String?
         var lastMode: String?
         var lastTheme: ColorScheme?
+        let imageHandler = MarkdownImageHandler()
         init(_ owner: MarkdownView) { self.owner = owner }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -96,7 +101,9 @@ struct MarkdownView: NativeView {
 
         func update(_ current: MarkdownView, in view: WKWebView) {
             owner = current
-            guard ready, lastText != owner.text || lastMode != owner.mode || lastTheme != owner.theme else { return }
+            guard ready, lastText != owner.text || lastMode != owner.mode || lastTheme != owner.theme
+                    || imageHandler.images != owner.images else { return }
+            imageHandler.images = owner.images
             lastText = owner.text
             lastMode = owner.mode
             lastTheme = owner.theme
