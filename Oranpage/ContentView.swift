@@ -88,10 +88,9 @@ struct Workspace: View {
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 if desk.assistant, !narrow, let project {
-                    Divider()
                     ChatPanel(project: project, session: desk.session(project.uid))
                         .id(project.uid)
-                        .frame(width: min(420, max(282, proxy.size.width * 0.34)))
+                        .modifier(ResizableAssistant(availableWidth: proxy.size.width))
                 }
             }
             .sheet(isPresented: Binding(get: { narrow && desk.assistant && project != nil },
@@ -135,6 +134,68 @@ struct Workspace: View {
                 }
             }
         }
+    }
+}
+
+private struct ResizableAssistant: ViewModifier {
+    let availableWidth: CGFloat
+    private let dividerWidth: CGFloat = 1
+    @SceneStorage("assistantWidth") private var preferredWidth: Double?
+    @GestureState private var drag: CGFloat?
+    @State private var hovering = false
+
+    private func width(after translation: CGFloat) -> CGFloat {
+        let minimum: CGFloat = 282
+        let maximum = max(minimum, availableWidth - dividerWidth - 280)
+        let initial = preferredWidth ?? min(420, availableWidth * 0.34)
+        // 窗口缩小后，从当前可见的宽度开始拖动。
+        let start = min(maximum, max(minimum, initial))
+        return min(maximum, max(minimum, start - translation))
+    }
+
+    func body(content: Content) -> some View {
+        let panelWidth = width(after: drag ?? 0)
+        HStack(spacing: 0) {
+            divider
+                .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .updating($drag) { value, state, _ in state = value.translation.width }
+                    .onEnded { value in preferredWidth = width(after: value.translation.width) })
+                .accessibilityElement()
+                .accessibilityLabel("AI 对话宽度")
+                .accessibilityValue("\(Int(panelWidth)) 点")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: preferredWidth = width(after: -24)
+                    case .decrement: preferredWidth = width(after: 24)
+                    @unknown default: break
+                    }
+                }
+                .frame(width: dividerWidth)
+                .zIndex(1)
+            content.frame(width: panelWidth)
+        }
+    }
+
+    @ViewBuilder private var divider: some View {
+        let active = hovering || drag != nil
+        let line = Rectangle()
+            .fill(active ? Color.accentColor : .separatorColor)
+            .frame(width: active ? 2 : dividerWidth)
+        #if os(macOS)
+        let handle = line.frame(width: 11).contentShape(Rectangle())
+        if #available(macOS 15, *) {
+            handle.pointerStyle(.columnResize).onHover { hovering = $0 }
+        } else {
+            handle.onHover { inside in
+                hovering = inside
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }.onDisappear {
+                if hovering { NSCursor.pop() }
+            }
+        }
+        #else
+        line.frame(width: 24).contentShape(Rectangle())
+        #endif
     }
 }
 
