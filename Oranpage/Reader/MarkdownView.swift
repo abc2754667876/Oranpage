@@ -3,6 +3,17 @@ import WebKit
 
 #if os(macOS)
 typealias NativeView = NSViewRepresentable
+
+private final class ReplyWebView: WKWebView {
+    override func scrollWheel(with event: NSEvent) {
+        // 回复按内容高度展开，纵向滚动交给对话列表，横向滚动留给代码块和表格。
+        if abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX), let enclosingScrollView {
+            enclosingScrollView.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+}
 #else
 typealias NativeView = UIViewRepresentable
 #endif
@@ -33,15 +44,17 @@ struct MarkdownView: NativeView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "reader")
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = context.coordinator
         #if os(iOS)
+        let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = mode != "reply"
         #else
+        let view = mode == "reply" ? ReplyWebView(frame: .zero, configuration: config)
+                                   : WKWebView(frame: .zero, configuration: config)
         view.underPageBackgroundColor = .textBackgroundColor
         #endif
+        view.navigationDelegate = context.coordinator
         view.loadHTMLString(Self.template, baseURL: nil)
         return view
     }

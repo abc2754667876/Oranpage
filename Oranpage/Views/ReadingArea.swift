@@ -129,8 +129,8 @@ struct ReadingArea: View {
                         }
                     }
                 }
-                .frame(minHeight: 32)
-                .padding(.horizontal, 12).padding(.vertical, 6)
+                .frame(minHeight: Workspace.headerHeight)
+                .padding(.horizontal, 12)
             }
             .fixedSize(horizontal: false, vertical: true)
             .measure(.strip(pane))

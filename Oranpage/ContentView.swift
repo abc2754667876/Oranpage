@@ -54,6 +54,8 @@ struct ContentView: View {
 }
 
 struct Workspace: View {
+    static let headerHeight: CGFloat = 44
+
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var desk: Desk
     private var active: Entry? { library.find(desk.current ?? desk.primary ?? desk.secondary) }

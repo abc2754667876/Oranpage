@@ -89,7 +89,7 @@ struct ChatPanel: View {
             Button { desk.assistant = false } label: { Image(systemName: "xmark") }
                 .accessibilityLabel("关闭对话")
         }
-        .buttonStyle(.plain).padding(.horizontal, 16).frame(height: modal ? 58 : 46)
+        .buttonStyle(.plain).padding(.horizontal, 16).frame(height: modal ? 58 : Workspace.headerHeight)
     }
 
     private var history: some View {
