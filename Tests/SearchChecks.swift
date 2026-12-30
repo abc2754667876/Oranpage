@@ -108,13 +108,26 @@ func searchChecks(db: Library, directory: URL) async throws {
     text.modified = Date()
     let edited = try await search.excerpts(ReadingSource(text), question: "局部收敛性", limit: 1800)
     precondition(edited.contains("新版本") && !edited.contains("局部收敛性"))
+    let study = db.create(.pdf, "长文献", in: project, data: makeLongPaper())
+    try await longPaperChecks(search, source: ReadingSource(study))
     let scan = db.create(.pdf, "扫描件", in: project, data: makeScan())
     let scanned = ReadingSource(scan)
-    let ocr = try await search.excerpts(scanned, question: "第4页", limit: 1800)
-    precondition(ocr.lowercased().contains("telescope"), ocr)
+    await search.prepare(scanned)
     for _ in 0..<100 {
         let cached = try PassageStore(url: root.appendingPathComponent(scan.uid.uuidString + ".sqlite"))
         if try cached.pages().values.allSatisfy({ !$0.pending }) { break }
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    let pending = await search.pendingPages(scan.uid)
+    precondition(pending == 0, "导入后应自动完成 OCR")
+    let cachedScan = try PassageStore(url: root.appendingPathComponent(scan.uid.uuidString + ".sqlite"))
+    let pages = try cachedScan.pages()
+    precondition(pages.count == 4 && pages.values.allSatisfy { !$0.pending })
+    await search.remove([scan.uid])
+    let ocr = try await search.excerpts(scanned, question: "第4页", limit: 1800)
+    precondition(ocr.lowercased().contains("telescope"), ocr)
+    for _ in 0..<100 {
+        if await search.pendingPages(scan.uid) == 0 { break }
         try await Task.sleep(nanoseconds: 100_000_000)
     }
     let indexed = try await DocumentSearch(directory: root).excerpts(scanned, question: "Rainbow", limit: 1800)
@@ -124,7 +137,7 @@ func searchChecks(db: Library, directory: URL) async throws {
     let lines = (1...110).map { "Observation \($0) shows how model mixing affects the outcome of the experiment." }
     let translation = db.create(.pdf, "跨页翻译", in: project, data: makeDiscussionPaper(lines))
     try await translationChecks(search, source: ReadingSource(translation), expected: lines)
-    await search.remove([text.uid, pdf.uid, scan.uid, chapterDoc.uid, translation.uid])
+    await search.remove([text.uid, pdf.uid, scan.uid, chapterDoc.uid, translation.uid, study.uid])
     let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
     precondition(files.isEmpty)
     print("全文检索、阅读区域、跨语言关键词、指定页码和编号、上下文预算、OCR、索引更新及清理通过")
@@ -167,7 +180,8 @@ private func translationChecks(_ search: DocumentSearch, source: ReadingSource, 
     let quoted = try await search.mainContext(source, question: prompts[0], hasQuote: true, quote: "model mixing")
     precondition(quoted.count <= 1800 + "《跨页翻译》\n".count)
     let page = try await search.mainContext(source, question: "翻译第 2 页的讨论部分")
-    precondition(page.contains("【指定位置】第 2 页") && page.count <= 4200 + "《跨页翻译》\n".count)
+    precondition(page.contains("【指定位置】第 2 页") && !page.contains("第 1 页"))
+    precondition(page.contains(expected[55]) && page.contains(expected.last!) && page.contains("The final sentence."))
     print("跨页章节翻译、中英文问法、正文顺序及选段和页码预算通过")
 }
 
@@ -221,4 +235,81 @@ private func sectionChecks(_ search: DocumentSearch, entry: Entry) async throws 
     precondition(result.contains("Agent body") && result.contains("Study design") && result.contains("Evidence"))
     precondition(result.hasSuffix("Last line.") && !result.contains("See Methods"))
     print("章节边界、正文覆盖、多页标签、节选和章节总结预算通过")
+}
+
+private func makeLongPaper() -> Data {
+    let output = NSMutableData()
+    var bounds = CGRect(x: 0, y: 0, width: 600, height: 800)
+    let pdf = CGContext(consumer: CGDataConsumer(data: output)!, mediaBox: &bounds, nil)!
+    let headings = [1: "1. Introduction", 6: "2. Related Work", 12: "3. Architecture",
+                    16: "3.1 Optimization", 30: "4. Evaluation", 45: "5. Supplement"]
+    let evidence = [1: "Opening distraction", 19: "Gradient instability reduced using spectral clipping.",
+                    23: "Spectrum calibration A", 32: "Ablation gradient improvement was 13 percent.",
+                    38: "Spectrum calibration B", 47: "Preceding derivation",
+                    48: "Quartznet uses seven layers.", 49: "Following justification", 50: "Final note"]
+    for page in 1...50 {
+        pdf.beginPDFPage(nil)
+        for row in 0..<32 {
+            var text = "Control sample \(page) row \(row) contains only routine information for this study."
+            if row == 0, let heading = headings[page] { text = heading }
+            if row == 15, let phrase = evidence[page] { text = phrase }
+            let line = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)])
+            pdf.textPosition = CGPoint(x: 22, y: 770 - CGFloat(row) * 22)
+            CTLineDraw(CTLineCreateWithAttributedString(line), pdf)
+        }
+        pdf.endPDFPage()
+    }
+    pdf.closePDF()
+    return output as Data
+}
+
+private func longPaperChecks(_ search: DocumentSearch, source: ReadingSource) async throws {
+    let topic = try await search.mainContext(source, question: "Quartznet 有多少层？", focus: .init(page: 0))
+    precondition(topic.contains("第 48 页") && topic.contains("seven layers") && !topic.contains("Opening distraction"))
+    precondition(topic.contains("Preceding derivation") && topic.contains("Following justification"))
+    precondition(topic.contains("【目录节选】") && topic.contains("3.1 Optimization"))
+    precondition(topic.components(separatedBy: "seven layers").count == 2)
+    precondition(topic.components(separatedBy: "第 48 页").count == 2)
+    let quoted = try await search.mainContext(source, question: "解释这段", focus: .init(page: 47),
+                                              hasQuote: true, quote: "Quartznet uses seven layers.")
+    precondition(quoted.contains("seven layers") && quoted.count > 1800 && !quoted.contains("Opening distraction"))
+    let local = try await search.mainContext(source, question: "这里是什么意思", focus: .init(page: 0))
+    precondition(local.contains("Opening distraction") && !local.contains("Quartznet"))
+    let results = try await search.mainContext(source, question: "如何解决梯度不稳定，有消融实验吗？")
+    precondition(results.contains("spectral clipping") && results.contains("13 percent"))
+    for prompt in ["对比第3章和第4章的 spectrum", "Compare Architecture and Evaluation on spectrum"] {
+        let both = try await search.mainContext(source, question: prompt)
+        precondition(both.contains("calibration A") && both.contains("calibration B"), prompt)
+        precondition(!both.contains("seven layers") && !both.contains("Opening distraction"))
+    }
+    let compare = try await search.mainContext(source, question: "第3章和第4章有什么区别？")
+    precondition(compare.contains("Control sample 29 row 31") && compare.contains("Control sample 44 row 31"))
+    let summary = try await search.mainContext(source, question: "总结第3章")
+    precondition(summary.contains("3.1 Optimization") && summary.contains("分段节选") && !summary.contains("4. Evaluation"))
+    let overview = try await search.mainContext(source, question: "总结全文")
+    precondition(overview.contains("1. Introduction") && overview.contains("5. Supplement") && overview.contains("第 30 页"))
+    let turns = [Message(role: "user", content: "Quartznet 有哪些特征", documentID: source.id),
+                 Message(role: "assistant", content: "参见第 1 页"),
+                 Message(role: "user", content: "那它有什么特点？", documentID: source.id)]
+    let follow = try await search.mainContext(source, question: "那它有什么缺点？", history: turns)
+    precondition(follow.contains("seven layers") && !follow.contains("Opening distraction"))
+    let unrelated = [Message(role: "user", content: "Quartznet", document: source.title, documentID: UUID())]
+    let newTopic = try await search.mainContext(source, question: "那它有什么缺点？", history: unrelated)
+    precondition(!newTopic.contains("seven layers"))
+    let small = try await search.mainContext(source, question: "Quartznet", available: 500)
+    precondition(TextBudget.tokens(small) <= 500 && small.contains("seven layers"))
+    let section = try await search.mainContext(source, question: "总结第3章", available: 500)
+    precondition(TextBudget.tokens(section) <= 500 && section.contains("分段节选"))
+    let noMatch = try await search.mainContext(source, question: "unreportedxyz")
+    precondition(noMatch.contains("未检索到匹配片段"))
+    var budget = TextBudget(5000, tokens: 400)
+    budget.consume("目录")
+    let trimmed = budget.excerpt(String(repeating: "光谱测量", count: 500))
+    precondition(trimmed.hasSuffix("…") && TextBudget.tokens("目录" + trimmed) <= 400)
+    let custom = ContextPlan.available(provider: .openAI, model: "custom", history: turns,
+                                         thinking: true, image: true, extra: false)
+    let standard = ContextPlan.available(provider: .openAI, model: "gpt-4.1-mini", history: turns,
+                                           thinking: false, image: false, extra: false)
+    precondition(custom > 0 && custom < standard)
+    print("50 页远页问答、跨页扩展、章节对比、目录、追问隔离及动态预算通过")
 }

@@ -120,7 +120,10 @@ final class PassageStore {
             var chunk = rest.prefix(min(640, distance))
             if chunk.endIndex != rest.endIndex && distance > 640 {
                 let tail = chunk.dropFirst(320)
-                if let end = tail.lastIndex(where: \.isNewline) ?? tail.lastIndex(where: { "。！？.!? ".contains($0) }) {
+                if let end = tail.range(of: "\n\n", options: .backwards)?.lowerBound
+                    ?? tail.lastIndex(where: \.isNewline)
+                    ?? tail.lastIndex(where: { "。！？.!?".contains($0) })
+                    ?? tail.lastIndex(of: " ") {
                     chunk = chunk[...end]
                 }
             }
@@ -155,6 +158,11 @@ final class PassageStore {
             if i < right.count { ids.append(right[i]) }
         }
         return ids
+    }
+
+    func adjacent(_ left: Int, _ right: Int) throws -> Bool {
+        try keys("SELECT rowid FROM passages WHERE rowid > ? AND rowid < ? LIMIT 1",
+                 [String(left), String(right)]).isEmpty
     }
 
     func focus(page: Int, position: Int = 0) throws -> Int? {

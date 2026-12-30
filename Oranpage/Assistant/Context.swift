@@ -46,7 +46,7 @@ struct ReadingSource {
 
     init(_ entry: Entry) {
         id = entry.uid
-        revision = "2-\(entry.modified.timeIntervalSinceReferenceDate.bitPattern)"
+        revision = "3-\(entry.modified.timeIntervalSinceReferenceDate.bitPattern)"
         title = entry.title
         kind = entry.kind
         content = entry.content

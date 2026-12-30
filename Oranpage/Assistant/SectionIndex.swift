@@ -39,6 +39,18 @@ struct SectionHeading {
     private static let numbering = try! NSRegularExpression(
         pattern: #"^(?:\d+(?:\.\d+)*[.)、]?\s+|第[一二三四五六七八九十百零\d]+[章节]\s*)"#)
 
+    // Restrict unbookmarked numbered headings to short title-like lines.
+    private static func numberedLevel(_ line: String) -> Int? {
+        guard line.count <= 100, let last = line.last, !"。！？!?；;.".contains(last),
+              let match = numbering.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let range = Range(match.range, in: line) else { return nil }
+        let prefix = line[range]
+        if prefix.hasPrefix("第") { return prefix.contains("节") ? 2 : 1 }
+        guard range.upperBound < line.endIndex, prefix.prefix(while: \.isNumber).count <= 2,
+              line[range.upperBound].isLetter, !line.contains("...."), !line.contains("……") else { return nil }
+        return prefix.split(separator: ".").filter { $0.contains(where: \.isNumber) }.count
+    }
+
     private static func name(_ title: String) -> String {
         let clean = ReadingQuery.normalize(title)
         return numbering.stringByReplacingMatches(in: clean, range: NSRange(clean.startIndex..., in: clean),
@@ -59,6 +71,7 @@ struct SectionHeading {
             let depth: Int
             if hashes > 0 && hashes <= 6 { depth = hashes }
             else if let level = outline[normalized] { depth = level }
+            else if let level = numberedLevel(normalized) { depth = level }
             else if known.contains(name(title)) { depth = 1 }
             else if let inline = outline.first(where: { normalized.hasPrefix($0.key + ". ") }) {
                 // Some journals set the subheading and its first sentence on one line.
@@ -71,7 +84,7 @@ struct SectionHeading {
         return headings
     }
 
-    static func requested(in headings: [SectionHeading], query: ReadingQuery) -> Int? {
+    static func matching(in headings: [SectionHeading], query: ReadingQuery) -> [Int] {
         let text = query.text
         var candidates: [(index: Int, alias: String)] = []
         for (index, heading) in headings.enumerated() {
@@ -89,9 +102,21 @@ struct SectionHeading {
                 break
             }
         }
-        guard let best = candidates.max(by: { $0.alias.count < $1.alias.count }),
-              candidates.allSatisfy({ best.alias.contains($0.alias) }) else { return nil }
-        return best.index
+        // Prefer a full title over shorter aliases contained in it.
+        return candidates.filter { item in
+            !candidates.contains { $0.alias.count > item.alias.count && $0.alias.contains(item.alias) }
+        }.map(\.index)
+    }
+
+    static func requested(in headings: [SectionHeading], query: ReadingQuery) -> Int? {
+        let indices = matching(in: headings, query: query)
+        return indices.count == 1 ? indices[0] : nil
+    }
+
+    static func range(in headings: [SectionHeading], at index: Int) -> Range<Int> {
+        let start = headings[index]
+        let end = headings.dropFirst(index + 1).first { $0.level <= start.level }
+        return start.key..<(end?.key ?? Int.max)
     }
 }
 
@@ -100,14 +125,15 @@ struct SectionExcerpt {
     let pages: [Int: PassageStore.Page]
     let pdf: Bool
 
-    func render(_ db: PassageStore, start: Int, baseLimit: Int, sectionLimit: Int?) throws -> String? {
+    func render(_ db: PassageStore, start: Int, baseLimit: Int, sectionLimit: Int?, tokens: Int? = nil) throws -> String? {
         let heading = headings[start]
         let end = headings.dropFirst(start + 1).first { $0.level <= heading.level }
         let range = heading.key..<(end?.key ?? Int.max)
         let ids = try db.passageIDs(in: range)
         guard let last = ids.last else { return nil }
         let firstPage = PassageStore.page(heading.key), lastPage = PassageStore.page(last)
-        let incomplete = (firstPage...(end.map { PassageStore.page($0.key) } ?? lastPage)).contains {
+        let scanEnd = end.map { PassageStore.page($0.key) } ?? pages.keys.max() ?? lastPage
+        let incomplete = (firstPage...scanEnd).contains {
             pages[$0]?.pending == true
         }
         // Keep the normal budget when the end is uncertain or OCR is pending.
@@ -127,13 +153,16 @@ struct SectionExcerpt {
             return "第 \(page + 1) 页\(tag)\n"
         }
 
+        var remaining = TextBudget(limit, tokens: tokens)
+        remaining.consume(header)
         var result = header
         var previous: Int?
         for id in ids {
             try Task.checkCancellation()
             let page = PassageStore.page(id)
             let line = "\n" + (page == previous ? "" : label(page)) + (try db.body(id))
-            if result.count + line.count > limit { break }
+            guard remaining.fits(line) else { break }
+            remaining.consume(line)
             result += line
             if id == last { return result }
             previous = page
@@ -149,7 +178,10 @@ struct SectionExcerpt {
         }
         if anchors.last != last { anchors.append(last) }
         result = header + "【分段节选】"
-        let slots = min(ids.count, max(2, (limit - result.count) / 210))
+        remaining = TextBudget(limit, tokens: tokens)
+        guard remaining.fits(result) else { return remaining.excerpt(result) }
+        remaining.consume(result)
+        let slots = min(ids.count, max(2, min(remaining.characters, remaining.units / 2) / 210))
         var chosen = Set(anchors.count <= slots ? anchors : [])
         let pool = anchors.count > slots ? anchors : ids.filter { !chosen.contains($0) }
         let count = slots - chosen.count
@@ -159,10 +191,12 @@ struct SectionExcerpt {
         for (i, id) in chosen.sorted().enumerated() {
             try Task.checkCancellation()
             let prefix = "\n" + label(PassageStore.page(id))
-            let room = (limit - result.count) / (chosen.count - i) - prefix.count
-            guard room > 1 else { continue }
-            let body = try db.body(id)
-            result += prefix + (body.count > room ? String(body.prefix(room - 1)) + "…" : body)
+            var room = remaining.share(chosen.count - i)
+            room.consume(prefix)
+            let body = room.excerpt(try db.body(id))
+            guard !body.isEmpty else { continue }
+            remaining.consume(prefix + body)
+            result += prefix + body
         }
         return String(result.prefix(limit))
     }

@@ -10,9 +10,21 @@ struct ReadingQuery {
     let translation: Bool
     let fullSection: Bool
     let sectionRequest: Bool
+    let local: Bool
+    let comparison: Bool
+    let locationOnly: Bool
+    let followUp: Bool
 
-    init(_ question: String) {
-        text = Self.normalize(question)
+    init(_ question: String, topic: String = "") {
+        let prompt = Self.normalize(question)
+        text = topic.isEmpty ? prompt : prompt + "\n" + Self.normalize(topic)
+        local = ["这里", "此处", "这句话", "这段", "这一段", "这页", "本页", "当前页", "选中", "选段",
+                 "this passage", "this paragraph", "this sentence", "this page"]
+            .contains(where: prompt.contains) || prompt.range(of: #"\bhere\b"#, options: .regularExpression) != nil
+        comparison = ["对比", "比较", "区别", "异同", "分别", "compare", "difference", "versus"]
+            .contains(where: prompt.contains)
+        followUp = prompt.range(of: #"^(那|那么|它|他[们]?|该方法|这种|这个|上述|前面|刚才|继续|还有|为什么呢|缺点呢|优点呢|what about|and |why[?]?$)|\b(it|its|they|their|that method)\b|呢[？?]?$"#,
+                                options: .regularExpression) != nil
         let numbers = #"(\d{1,7})(?:\s*(?:页\s*)?(?:[-–—~至到]|to)\s*(?:第\s*)?(\d{1,7}))?"#
         let pattern = #"(?:第\s*)?"# + numbers + #"\s*页|(?<![a-z])(?:pages?|pp?)\.?\s*"# + numbers + #"(?!\d)"#
         for match in Self.matches(pattern, text) {
@@ -30,12 +42,13 @@ struct ReadingQuery {
         }
         references = Self.markers(text).mentions
         let summary = ["总结", "概括", "概述", "梳理", "归纳", "summary", "summarize", "summarise", "overview"]
-            .contains(where: text.contains)
-        translation = text.range(of: Self.translationPattern, options: .regularExpression) != nil
+            .contains(where: prompt.contains)
+        translation = prompt.range(of: Self.translationPattern, options: .regularExpression) != nil
         fullSection = summary || translation
-        sectionRequest = fullSection || ["第几页", "哪几页", "在哪页", "在哪一页", "which page", "what page",
-                                         "讲了什么", "主要内容", "介绍一下"].contains(where: text.contains)
-        overview = summary || ["全文", "创新点", "主要贡献"].contains(where: text.contains)
+        locationOnly = !fullSection && ["第几页", "哪几页", "在哪页", "在哪一页", "which page", "what page"]
+            .contains(where: prompt.contains)
+        sectionRequest = fullSection || locationOnly || ["讲了什么", "主要内容", "介绍一下"].contains(where: prompt.contains)
+        overview = summary || ["全文", "创新点", "主要贡献"].contains(where: prompt.contains)
         var words = Self.tokens(text)
         // Local bilingual query expansion for common paper terminology.
         for (zh, en) in Self.glossary {
@@ -44,6 +57,28 @@ struct ReadingQuery {
         }
         var seen = Set<String>()
         terms = Array(words.filter { $0.count > 1 && !Self.stop.contains($0) && seen.insert($0).inserted }.prefix(64))
+    }
+
+    /// Only use recent user turns in the same document to resolve anaphora.
+    /// Never treat page numbers from generated answers as user instructions.
+    func resolving(_ history: [Message], in source: ReadingSource) -> ReadingQuery {
+        guard followUp, !local, pages.isEmpty, references.isEmpty else { return self }
+        for message in history.suffix(10).reversed() where message.role == "user" {
+            guard message.documentID.map({ $0 == source.id }) ?? (message.document == source.title) else { break }
+            let previous = ReadingQuery(message.content)
+            if let quote = message.quote, !quote.isEmpty, quote != "框选图片" {
+                return ReadingQuery(text, topic: String(quote.prefix(180)))
+            }
+            if previous.local { break }
+            if !previous.followUp || !previous.pages.isEmpty || !previous.references.isEmpty {
+                return ReadingQuery(text, topic: String(message.content.prefix(240)))
+            }
+        }
+        return self
+    }
+
+    var restrictToTitle: Bool {
+        sectionRequest || comparison || ["部分", "章节", "一节", "section", "chapter"].contains(where: text.contains)
     }
 
     private static let translationPattern =
@@ -65,7 +100,10 @@ struct ReadingQuery {
         ("消融", "ablation"), ("实验", "experiments"), ("局限", "limitations"), ("不足", "limitations"),
         ("贡献", "contributions"), ("方法", "method"), ("数据集", "dataset"), ("损失函数", "loss function"),
         ("结果", "results"), ("结论", "conclusion"), ("摘要", "abstract"), ("训练", "training"),
-        ("复杂度", "complexity"), ("准确率", "accuracy"), ("基线", "baseline"), ("对比", "comparison")
+        ("复杂度", "complexity"), ("准确率", "accuracy"), ("基线", "baseline"), ("对比", "comparison"),
+        ("梯度", "gradient gradients"), ("稳定", "stability stable"), ("不稳定", "instability unstable"),
+        ("优化", "optimization"), ("过拟合", "overfitting"), ("开销", "overhead cost"),
+        ("缺点", "limitations drawbacks"), ("参数", "parameters"), ("推导", "derivation")
     ]
     private static let stop: Set<String> = ["the", "how", "what", "and", "this", "that", "is", "of", "in", "to",
         "for", "are", "这里", "这个", "这段", "什么", "怎么", "如何", "解释", "一下", "为什么", "文献", "论文", "作者"]

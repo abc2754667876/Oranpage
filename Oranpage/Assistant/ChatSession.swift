@@ -50,7 +50,7 @@ final class ChatSession: ObservableObject {
         let quote = reference.map { $0.text.isEmpty ? "框选图片" : $0.text }
         var messages = thread.messages
         let first = messages.isEmpty
-        messages.append(Message(role: "user", content: question, quote: quote, document: current?.title))
+        messages.append(Message(role: "user", content: question, quote: quote, document: current?.title, documentID: current?.uid))
         thread.messages = messages
         library.objectWillChange.send()
         library.flush()
@@ -87,8 +87,11 @@ final class ChatSession: ObservableObject {
                         let fromCurrent = original?.documentID == main.id
                         var location = focus
                         if fromCurrent, let page = original?.page { location.page = page }
+                        let available = ContextPlan.available(provider: provider, model: model, history: messages,
+                            thinking: reasoning, image: attachment != nil, extra: other != nil)
                         parts.append(try await DocumentSearch.shared.mainContext(main, question: question,
-                            focus: location, hasQuote: quote != nil, quote: fromCurrent ? original?.text : nil))
+                            focus: location, hasQuote: quote != nil, quote: fromCurrent ? original?.text : nil,
+                            history: Array(messages.dropLast().suffix(10)), available: available))
                     }
                 }
                 if let other {

@@ -16,6 +16,7 @@ struct ChatPanel: View {
     @State private var title = ""
     @State private var remove = false
     @State private var saved: UUID?
+    @State private var pendingPages = 0
     @FocusState private var focused: Bool
 
     private var provider: Provider { Provider(rawValue: vendor) ?? .openAI }
@@ -56,6 +57,19 @@ struct ChatPanel: View {
         }
         .onChange(of: session.reference?.text) { value in if value != nil { focused = true } }
         .onAppear { focused = session.reference != nil }
+        .task(id: current?.uid) {
+            pendingPages = 0
+            guard let current, current.kind == .pdf else { return }
+            let source = ReadingSource(current)
+            await DocumentSearch.shared.prepare(source)
+            while !Task.isCancelled {
+                let count = await DocumentSearch.shared.pendingPages(source.id)
+                guard !Task.isCancelled else { return }
+                pendingPages = count
+                if count == 0 { return }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     private var header: some View {
@@ -192,6 +206,10 @@ struct ChatPanel: View {
             if let current {
                 Label(current.title, systemImage: current.kind.icon)
                     .lineLimit(1).foregroundStyle(.secondary).font(.caption)
+                if pendingPages > 0 {
+                    Text("正在识别扫描件，剩余 \(pendingPages) 页。检索结果可能不完整。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             if let extra = library.find(session.extra), extra.uid != current?.uid, library.visible(extra) {
                 Button { session.extra = nil } label: {
