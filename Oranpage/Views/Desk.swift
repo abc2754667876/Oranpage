@@ -16,6 +16,26 @@ final class Desk: ObservableObject {
     @Published var expanded = Set<UUID>()
     @Published var settings = false
     @Published var assistant = false
+    struct Jump: Equatable {
+        let id = UUID()
+        let citation: Citation
+    }
+    @Published var jump: Jump?
+
+    func reveal(_ citation: Citation, in library: Library, project: UUID) {
+        guard let entry = library.find(citation.documentID), entry.project == project,
+              entry.kind.isDocument, library.visible(entry) else {
+            library.error = "引用文献已移除或不在当前项目中"
+            return
+        }
+        guard ReadingSource(entry).revision == citation.revision else {
+            library.error = "文献已变更，原引用位置可能失效。请重新提问。"
+            return
+        }
+        open(entry, in: library)
+        jump = Jump(citation: citation)
+    }
+
     @Published var pushed = false
     @Published var importing = false
     @Published var naming = false

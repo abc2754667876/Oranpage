@@ -20,6 +20,7 @@ p{margin:.8em 0}
 ul,ol{padding-inline-start:1.55em}li{margin:.3em 0}
 hr{border:none;border-top:1px solid #8885}
 a{color:inherit}
+.citation{background:none;border:none;color:LinkText;padding:0 2px;cursor:pointer;font:inherit}
 img{max-width:100%}
 blockquote{border-left:3px solid #8888;padding-left:1em;margin:1em 0;opacity:.78}
 code,pre,textarea{font: .9em/1.65 ui-monospace,monospace}
@@ -70,7 +71,28 @@ function visibleText(){
   const node=range.startContainer,i=range.startOffset;
   return (node.nodeValue||'').slice(Math.max(0,i-80),i+80);
 }
-function display(text,next,offset,dark){
+function linkCitations(ids){
+  const walker=document.createTreeWalker(article,NodeFilter.SHOW_TEXT), nodes=[];
+  while(walker.nextNode()){
+    const n=walker.currentNode;
+    if(!n.parentElement.closest('code,pre,a,.katex')&&n.data.includes('['))nodes.push(n);
+  }
+  for(const n of nodes){
+    const fragment=document.createDocumentFragment();
+    let from=0;
+    for(const match of n.data.matchAll(/\[(\d+)\]/g)){
+      const citation=Number(match[1]);
+      if(!ids.includes(citation))continue;
+      const button=document.createElement('button');
+      button.className='citation';button.textContent=match[0];
+      button.onclick=()=>send({citation});
+      fragment.append(n.data.slice(from,match.index),button);
+      from=match.index+match[0].length;
+    }
+    if(from){fragment.append(n.data.slice(from));n.replaceWith(fragment)}
+  }
+}
+function display(text,next,offset,dark,ids=[],target={}){
   const current=++revision;
   clearTimeout(timer);
   document.documentElement.style.colorScheme=dark?'dark':'light';
@@ -102,6 +124,7 @@ function display(text,next,offset,dark){
         const n=block||value.startsWith('\\')?2:1;
         katex.render(value.trim().slice(n,-n),node,{displayMode:block,throwOnError:false,errorColor:'#888',trust:false,maxSize:30});
       }
+      if(next==='reply'&&ids.length)linkCitations(ids);
     } catch { article.textContent=text; }
   }
   // 图片的实际高度会改变滚动范围，加载完成后再恢复阅读位置。
@@ -113,6 +136,18 @@ function display(text,next,offset,dark){
     if(current!==revision)return;
     const el=source?editor:document.scrollingElement;
     el.scrollTop=offset*Math.max(0,el.scrollHeight-el.clientHeight);
+    if(source&&target.snippet){
+      let found=text.indexOf(target.snippet,target.start);
+      if(found<0)found=text.indexOf(target.snippet);
+      const start=found<0?target.start:found;
+      editor.focus({preventScroll:true});
+      editor.setSelectionRange(start,start+target.snippet.length);
+      const mirror=editor.cloneNode(false);
+      mirror.style.visibility='hidden';mirror.style.height='1px';mirror.style.bottom='auto';mirror.value=text.slice(0,start);
+      document.body.append(mirror);
+      editor.scrollTop=Math.max(0,mirror.scrollHeight-editor.clientHeight/2-100);
+      mirror.remove();
+    }
     restoring=false;
     if(next==='reply')send({height:article.offsetHeight});
     else send({visible:visibleText()});

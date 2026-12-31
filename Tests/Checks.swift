@@ -99,6 +99,8 @@ struct Checks {
 
         markdownImageChecks(db: db)
         try await searchChecks(db: db, directory: dir)
+        try await agentChecks(db: db, directory: dir)
+        try await researchChecks(db: db, directory: dir)
 
         let token = try Completion.parse(#"data: {"choices":[{"delta":{"content":"你好"}}]}"#)
         let ignored = try Completion.parse(#"data: {"choices":[{"delta":{"reasoning_content":"private"}}]}"#)

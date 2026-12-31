@@ -23,6 +23,9 @@ struct MarkdownView: NativeView {
     var mode = "reply"
     var images: MarkdownImages?
     var offset: Double = 0
+    var jump: Desk.Jump?
+    var citations: [Citation] = []
+    var cite: (Citation) -> Void = { _ in }
     var edit: (String) -> Void = { _ in }
     var select: (String) -> Void = { _ in }
     var scroll: (Double) -> Void = { _ in }
@@ -75,6 +78,8 @@ struct MarkdownView: NativeView {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var owner: MarkdownView
         var ready = false
+        var lastJump: UUID?
+        var lastCitations: [Citation] = []
         var lastText: String?
         var lastMode: String?
         var lastTheme: ColorScheme?
@@ -102,12 +107,19 @@ struct MarkdownView: NativeView {
         func update(_ current: MarkdownView, in view: WKWebView) {
             owner = current
             guard ready, lastText != owner.text || lastMode != owner.mode || lastTheme != owner.theme
-                    || imageHandler.images != owner.images else { return }
+                    || lastJump != owner.jump?.id || lastCitations != owner.citations || imageHandler.images != owner.images else { return }
             imageHandler.images = owner.images
             lastText = owner.text
             lastMode = owner.mode
             lastTheme = owner.theme
-            let arguments: [Any] = [owner.text, owner.mode, owner.offset, owner.theme == .dark]
+            var target: [String: Any] = [:]
+            if let jump = owner.jump, jump.id != lastJump {
+                let start = min(owner.text.count, max(0, jump.citation.block - 1))
+                target = ["start": owner.text.prefix(start).utf16.count, "snippet": jump.citation.snippet]
+            }
+            lastJump = owner.jump?.id
+            lastCitations = owner.citations
+            let arguments: [Any] = [owner.text, owner.mode, owner.offset, owner.theme == .dark, owner.citations.map(\.id), target]
             guard let data = try? JSONSerialization.data(withJSONObject: arguments) else { return }
             let json = String(decoding: data, as: UTF8.self)
             view.evaluateJavaScript("display(...\(json))", completionHandler: nil)
@@ -119,6 +131,8 @@ struct MarkdownView: NativeView {
                 lastText = text
                 owner.edit(text)
             }
+            if let id = values["citation"] as? Int, owner.mode == "reply",
+               let citation = owner.citations.first(where: { $0.id == id }) { owner.cite(citation) }
             if let selected = values["selection"] as? String { owner.select(selected) }
             if let offset = values["offset"] as? Double { owner.scroll(max(0, min(1, offset))) }
             if let text = values["visible"] as? String { owner.visible(text) }
@@ -129,12 +143,14 @@ struct MarkdownView: NativeView {
 
 struct RenderedReply: View {
     let text: String
+    let citations: [Citation]
+    let cite: (Citation) -> Void
     let onRender: () -> Void
     @State private var height: CGFloat = 34
     @State private var renderedLength = 0
 
     var body: some View {
-        MarkdownView(text: text, height: {
+        MarkdownView(text: text, citations: citations, cite: cite, height: {
             height = $0
             // 等 WebKit 测量完新增内容再滚动，单纯调整面板宽度时保留阅读位置。
             renderedLength = text.utf8.count

@@ -57,12 +57,16 @@ struct SectionHeading {
                                                   withTemplate: "")
     }
 
-    static func detect(_ text: String, page: Int, outline: [String: Int]) -> [SectionHeading] {
+    static func detect(_ text: String, page: Int, outline: [String: Int],
+                       protected: ArraySlice<Range<String.Index>> = []) -> [SectionHeading] {
+        var spans = protected
         var headings: [SectionHeading] = []
         var offset = 0
         for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             defer { offset += raw.count + 1 }
             guard !raw.isEmpty, raw.count <= 180 else { continue }
+            while let span = spans.first, span.upperBound <= raw.startIndex { spans = spans.dropFirst() }
+            if spans.first?.contains(raw.startIndex) == true { continue }
             let line = raw.trimmingCharacters(in: .whitespaces)
             let hashes = line.prefix(while: { $0 == "#" }).count
             let title = line.dropFirst(hashes).trimmingCharacters(in: .whitespaces)

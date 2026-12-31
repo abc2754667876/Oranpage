@@ -2,7 +2,7 @@ import CoreData
 import UniformTypeIdentifiers
 
 enum Kind: String, CaseIterable {
-    case project, folder, markdown, text, pdf, image, chat, ink
+    case project, folder, markdown, text, pdf, image, chat, ink, relation
 
     var isDocument: Bool { [.markdown, .text, .pdf, .image].contains(self) }
     var isContainer: Bool { self == .project || self == .folder }
@@ -17,6 +17,7 @@ enum Kind: String, CaseIterable {
         case .image: return "photo"
         case .chat: return "bubble.left"
         case .ink: return "pencil"
+        case .relation: return "link"
         }
     }
 

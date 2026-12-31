@@ -54,6 +54,9 @@ private struct ProviderSettings: View {
     @State private var key = ""
     @State private var custom = ""
     @State private var title = ""
+    @State private var planner = ""
+    @State private var workflow = ""
+    @State private var vision = ""
     @State private var issue: String?
     @State private var loaded = false
 
@@ -66,6 +69,11 @@ private struct ProviderSettings: View {
             Section("自定义模型") {
                 TextField("对话模型", text: $custom, prompt: Text(provider.models[0]))
                 TextField("标题模型", text: $title, prompt: Text(provider.titleModel))
+                TextField("检索决策模型", text: $planner, prompt: Text("跟随对话模型"))
+                TextField("翻译、总结与科研提取", text: $workflow, prompt: Text("跟随对话模型"))
+                TextField("视觉解析模型", text: $vision, prompt: Text("默认由对话模型读图"))
+                Text("指定视觉模型后，由它读取图像并将识别结果交给对话模型。请使用本服务支持图片输入的型号。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let issue { Text(issue).foregroundStyle(.secondary) }
             if !key.isEmpty {
@@ -88,6 +96,9 @@ private struct ProviderSettings: View {
                 key = try KeyStore.read(provider, cloud: library.cloud)
                 custom = UserDefaults.standard.string(forKey: "custom.\(provider.id)") ?? ""
                 title = UserDefaults.standard.string(forKey: "title.\(provider.id)") ?? ""
+                planner = UserDefaults.standard.string(forKey: "planner.\(provider.id)") ?? ""
+                workflow = UserDefaults.standard.string(forKey: "workflow.\(provider.id)") ?? ""
+                vision = provider.visionModel ?? ""
                 loaded = true
             } catch { issue = error.localizedDescription }
         }
@@ -102,6 +113,9 @@ private struct ProviderSettings: View {
             let model = custom.trimmingCharacters(in: .whitespacesAndNewlines)
             defaults.set(model, forKey: "custom.\(provider.id)")
             defaults.set(title.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "title.\(provider.id)")
+            defaults.set(planner.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "planner.\(provider.id)")
+            defaults.set(workflow.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "workflow.\(provider.id)")
+            defaults.set(vision.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "vision.\(provider.id)")
             if !value.isEmpty {
                 defaults.set(provider.id, forKey: "vendor")
                 defaults.set(model.isEmpty ? provider.models[0] : model, forKey: "model")

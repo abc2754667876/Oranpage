@@ -1,13 +1,17 @@
 import Foundation
 import PDFKit
+import Vision
 
 actor DocumentSearch {
     static let shared = DocumentSearch()
     private let directory: URL
+    private let recognitionLevel: VNRequestTextRecognitionLevel
     private var remainingPages: [UUID: Int] = [:]
     private var scans: [UUID: Task<Void, Never>] = [:]
 
-    init(directory: URL = URL.cachesDirectory.appendingPathComponent("Oranpage/Search")) {
+    init(directory: URL = URL.cachesDirectory.appendingPathComponent("Oranpage/Search"),
+         recognitionLevel: VNRequestTextRecognitionLevel = .accurate) {
+        self.recognitionLevel = recognitionLevel
         self.directory = directory
     }
 
@@ -21,7 +25,7 @@ actor DocumentSearch {
         }
     }
 
-    private func store(_ source: ReadingSource) throws -> PassageStore {
+    func store(_ source: ReadingSource) throws -> PassageStore {
         let db: PassageStore
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -30,11 +34,12 @@ actor DocumentSearch {
             remove([source.id])
             db = try PassageStore(url: nil)
         }
-        if try db.matches(source.revision) { return db }
+        let version = source.indexVersion
+        if try db.matches(version) { return db }
         scans.removeValue(forKey: source.id)?.cancel()
         remainingPages[source.id] = nil
         try db.transaction {
-            try db.reset(source.revision)
+            try db.reset(version)
             if let document = source.document() {
                 let outline = SectionHeading.outline(document)
                 for i in 0..<document.pageCount {
@@ -63,18 +68,18 @@ actor DocumentSearch {
         remainingPages[id] ?? 0
     }
 
-    private func recognize(_ index: Int, page: PassageStore.Page, in document: PDFDocument,
-                           outline: [String: Int], db: PassageStore) throws {
+    func recognize(_ index: Int, page: PassageStore.Page, in document: PDFDocument,
+                   outline: [String: Int], db: PassageStore) throws {
         try autoreleasepool {
             guard let image = document.page(at: index)?.thumbnail(of: CGSize(width: 1500, height: 1900),
                                                                   for: .cropBox).bitmap else { return }
-            let text = ReadingSource.recognize(image)
+            let text = ReadingSource.recognize(image, level: recognitionLevel)
             try db.transaction { try db.insert(page: index, label: page.label, text: text, outline: outline) }
         }
     }
 
-    private func scan(_ source: ReadingSource, db: PassageStore, pages: [Int: PassageStore.Page],
-                      priority: [Int]) throws {
+    func scan(_ source: ReadingSource, db: PassageStore, pages: [Int: PassageStore.Page],
+              priority: [Int]) throws {
         let pending = pages.filter { $0.value.pending }.keys.sorted()
         let urgent = Set(priority.filter { pages[$0]?.pending == true }.prefix(6))
         guard !pending.isEmpty, !urgent.isEmpty || scans[source.id] == nil,
@@ -86,6 +91,7 @@ actor DocumentSearch {
         }
         remainingPages[source.id] = pending.count > urgent.count ? pending.count - urgent.count : nil
         guard scans[source.id] == nil, pending.count > urgent.count else { return }
+        let version = source.indexVersion
         // Yield between pages so a new question can jump ahead of background OCR.
         scans[source.id] = Task(priority: .background) {
             defer {
@@ -96,7 +102,7 @@ actor DocumentSearch {
             }
             for i in pending where !urgent.contains(i) {
                 await Task.yield()
-                guard !Task.isCancelled, (try? db.matches(source.revision)) == true else { return }
+                guard !Task.isCancelled, (try? db.matches(version)) == true else { return }
                 if let page = try? db.pages(i)[i], page.pending {
                     try? recognize(i, page: page, in: document, outline: outline[i] ?? [:], db: db)
                     remainingPages[source.id]? -= 1
@@ -114,17 +120,23 @@ actor DocumentSearch {
                                available: available - TextBudget.tokens("《\(source.title)》\n"))
         guard plan.tokens >= 128 else { return "文献上下文预算不足，未附正文" }
         return try retrieve(source, query: query, limit: plan.limit, tokens: plan.tokens,
-                            focus: focus, quote: quote, sectionLimit: plan.sectionLimit)
+                            focus: focus, quote: quote, sectionLimit: plan.sectionLimit).text
     }
 
     func excerpts(_ source: ReadingSource, question: String, limit: Int, focus: ReadingFocus = .init(),
                   quote: String? = nil, sectionLimit: Int? = nil) throws -> String {
         try retrieve(source, query: ReadingQuery(question), limit: limit, tokens: nil,
-                     focus: focus, quote: quote, sectionLimit: sectionLimit)
+                     focus: focus, quote: quote, sectionLimit: sectionLimit).text
     }
 
-    private func retrieve(_ source: ReadingSource, query: ReadingQuery, limit: Int, tokens: Int?,
-                          focus: ReadingFocus, quote: String?, sectionLimit: Int?) throws -> String {
+    struct Retrieval {
+        var text: String
+        var blocks: [Int: String] = [:]
+        var notes: [String] = []
+    }
+
+    func retrieve(_ source: ReadingSource, query: ReadingQuery, limit: Int, tokens: Int?,
+                          focus: ReadingFocus, quote: String?, sectionLimit: Int?, structured: Bool = false) throws -> Retrieval {
         let db = try store(source)
         let pages = try db.pages()
         let current = source.kind == .pdf ? (focus.page ?? source.page) : 0
@@ -145,12 +157,12 @@ actor DocumentSearch {
             ? headings.firstIndex { ReadingQuery.markers(ReadingQuery.normalize($0.title)).anchors.contains(query.references[0]) }
             : nil
         let sectionIndex = query.references.isEmpty && named.count == 1 ? named.first : numbered
-        if query.pages.isEmpty, query.sectionRequest, let sectionIndex, !query.local, !query.comparison {
+        if !structured, query.pages.isEmpty, query.sectionRequest, let sectionIndex, !query.local, !query.comparison {
             let section = SectionExcerpt(headings: headings, pages: updated, pdf: source.kind == .pdf)
             let extended = query.fullSection && quote == nil ? sectionLimit : nil
             let base = min(limit, quote != nil ? 1800 : 24_000)
             if let text = try section.render(db, start: sectionIndex, baseLimit: base, sectionLimit: extended, tokens: tokens) {
-                return "《\(source.title)》\n" + text
+                return Retrieval(text: "《\(source.title)》\n" + text)
             }
         }
         let fraction = min(1, max(0, focus.offset ?? source.offset))
@@ -228,7 +240,8 @@ actor DocumentSearch {
             }
         }
         if !local && scopes.isEmpty {
-            let ranked = try db.search(query.terms, column: "terms", near: origin)
+            let ranked = try structured ? db.hybrid(query, near: origin)
+                : db.search(query.terms, column: "terms", near: origin)
             if overview {
                 let level = headings.map(\.level).min()
                 let roots = headings.filter { $0.level == level }.map(\.key)
@@ -247,7 +260,7 @@ actor DocumentSearch {
             hits += repeats
             if !query.restrictToTitle { hits += named.prefix(4).map { headings[$0].key } }
         }
-        if !local && !headings.isEmpty && limit >= 6000 && (scopes.isEmpty || scopes.count > 1) {
+        if !structured && !local && !headings.isEmpty && limit >= 6000 && (scopes.isEmpty || scopes.count > 1) {
             context.outline(headings)
         }
         if !local && required.isEmpty && hits.isEmpty && !query.terms.isEmpty {
@@ -255,7 +268,8 @@ actor DocumentSearch {
         }
         try context.collect(db, explicit: required, current: here, matches: hits,
                             scopes: scopes, headings: headings, local: local, broad: overview || multiSection)
-        return "《\(source.title)》\n" + (try context.render(db))
+        if structured { return Retrieval(text: "", blocks: context.selected, notes: context.notes) }
+        return Retrieval(text: "《\(source.title)》\n" + (try context.render(db)))
     }
 
     static func sample(_ ids: [Int], count: Int) -> [Int] {

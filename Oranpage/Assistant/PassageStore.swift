@@ -1,5 +1,7 @@
 import Foundation
 import SQLite3
+import NaturalLanguage
+import Accelerate
 
 /// One disposable local database per document. Only accessed on the DocumentSearch actor.
 final class PassageStore {
@@ -16,9 +18,12 @@ final class PassageStore {
             throw Failure()
         }
         db = connection
+        sqlite3_busy_timeout(connection, 1500)
         try run("CREATE TABLE IF NOT EXISTS metadata (revision TEXT)")
         try run("CREATE TABLE IF NOT EXISTS headings (id INTEGER PRIMARY KEY, title TEXT, level INTEGER)")
         try run("CREATE TABLE IF NOT EXISTS pages (id INTEGER PRIMARY KEY, label TEXT, size INTEGER, pending INTEGER)")
+        try run("CREATE TABLE IF NOT EXISTS vectors (id INTEGER PRIMARY KEY, model TEXT, value TEXT)")
+        try run("CREATE TABLE IF NOT EXISTS artifacts (key TEXT PRIMARY KEY, value TEXT)")
         try run("CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(terms, anchors, mentions, body UNINDEXED)")
     }
 
@@ -63,6 +68,8 @@ final class PassageStore {
         try run("DELETE FROM pages")
         try run("DELETE FROM headings")
         try run("DELETE FROM passages")
+        try run("DELETE FROM vectors")
+        try run("DELETE FROM artifacts")
         try run("INSERT INTO metadata VALUES (?)", [revision])
     }
 
@@ -101,9 +108,15 @@ final class PassageStore {
                  [String(range.lowerBound), String(range.upperBound)])
     }
 
+    // Keep display math, fenced code and Markdown table rows together when they fit.
+    private static let elementsPattern = try! NSRegularExpression(
+        pattern: #"(?m)^\s*[\x60]{3}[^\n]*\n[\s\S]*?^[ \t]*[\x60]{3}[ \t]*$|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|(?:^[ \t]*\|[^\n]*\|[ \t]*(?:\n|$)){2,}"#)
+
     func insert(page: Int, label: String, text: String, pending: Bool = false, outline: [String: Int] = [:]) throws {
         try run("INSERT OR REPLACE INTO pages VALUES (?,?,?,?)", [String(page), label, String(text.count), pending ? "1" : "0"])
-        let headings = SectionHeading.detect(text, page: page, outline: outline)
+        var protected = Self.elementsPattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
+            .compactMap { Range($0.range, in: text) }[...]
+        let headings = SectionHeading.detect(text, page: page, outline: outline, protected: protected)
         for heading in headings {
             try run("INSERT INTO headings VALUES (?,?,?)", [String(heading.key), heading.title, String(heading.level)])
         }
@@ -117,9 +130,10 @@ final class PassageStore {
                 overlap = ""
             }
             let distance = boundaries.first.map { $0.key - key } ?? Int.max
-            var chunk = rest.prefix(min(640, distance))
-            if chunk.endIndex != rest.endIndex && distance > 640 {
-                let tail = chunk.dropFirst(320)
+            let target = rest.prefix(240).utf8.count <= 320 ? 1440 : 640
+            var chunk = rest.prefix(min(target, distance))
+            if chunk.endIndex != rest.endIndex && distance > target {
+                let tail = chunk.dropFirst(target / 2)
                 if let end = tail.range(of: "\n\n", options: .backwards)?.lowerBound
                     ?? tail.lastIndex(where: \.isNewline)
                     ?? tail.lastIndex(where: { "。！？.!?".contains($0) })
@@ -127,10 +141,29 @@ final class PassageStore {
                     chunk = chunk[...end]
                 }
             }
+            while let first = protected.first, first.upperBound <= chunk.endIndex { protected = protected.dropFirst() }
+            if let first = protected.first, first.lowerBound < chunk.endIndex,
+               first.lowerBound >= rest.startIndex {
+                if rest[..<first.upperBound].utf8.count <= 2400 {
+                    chunk = rest[..<first.upperBound]
+                } else if first.lowerBound > rest.startIndex {
+                    chunk = rest[..<first.lowerBound]
+                }
+            }
             let body = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
             if !body.isEmpty {
                 let clean = ReadingQuery.normalize(body)
-                let markers = ReadingQuery.markers(clean)
+                var markers = ReadingQuery.markers(clean)
+                if clean.contains("![") { markers.anchors.append("figure") }
+                if clean.contains("|-") || clean.contains("| :-") || clean.contains("| --") { markers.anchors.append("tblmd") }
+                if clean.contains("$$") || clean.contains("\\[") { markers.anchors.append("eqmath") }
+                if clean.contains("algorithm ") || clean.contains("算法 ") || clean.contains("伪代码") ||
+                    clean.contains("pseudocode") || clean.contains("\\begin{algorithm") || clean.contains("\u{60}\u{60}\u{60}") {
+                    markers.anchors.append("algorithm")
+                }
+                if clean.contains("\\begin{equation") || clean.contains("\\begin{align") || clean.contains(" = ") {
+                    markers.anchors.append("eqmath")
+                }
                 // Overlap the searchable terms only. Neighbouring text is emitted once.
                 let terms = ReadingQuery.tokens(overlap + clean).joined(separator: " ")
                 try run("INSERT INTO passages(rowid,terms,anchors,mentions,body) VALUES (?,?,?,?,?)",
@@ -205,5 +238,86 @@ final class PassageStore {
             result = String(cString: sqlite3_column_text($0, 0))
         }
         return result
+    }
+}
+
+extension PassageStore {
+    func artifact(_ key: String) throws -> String? {
+        var value: String?
+        try run("SELECT value FROM artifacts WHERE key=?", [key]) {
+            value = String(cString: sqlite3_column_text($0, 0))
+        }
+        return value
+    }
+
+    func save(_ value: String, key: String) throws {
+        try run("INSERT OR REPLACE INTO artifacts VALUES(?,?)", [key, value])
+    }
+
+    func lengths(in range: Range<Int>) throws -> [(id: Int, tokens: Int)] {
+        var result: [(Int, Int)] = []
+        try run("SELECT rowid,length(CAST(body AS BLOB)) FROM passages WHERE rowid>=? AND rowid<? ORDER BY rowid",
+                [String(range.lowerBound), String(range.upperBound)]) {
+            result.append((Int(sqlite3_column_int64($0, 0)), (Int(sqlite3_column_int64($0, 1)) + 2) / 3))
+        }
+        return result
+    }
+
+    func elements(_ prefix: String, within range: Range<Int>) throws -> [Int] {
+        try keys("SELECT rowid FROM passages WHERE passages MATCH ? AND rowid>=? AND rowid<? ORDER BY rowid LIMIT 48",
+                 ["anchors : \(prefix)*", String(range.lowerBound), String(range.upperBound)])
+    }
+
+    // Rank fusion keeps exact matches competitive even for short technical terms.
+    func hybrid(_ query: ReadingQuery, near origin: Int, within range: Range<Int> = 0..<Int.max) throws -> [Int] {
+        let lexical = try search(query.terms, column: "terms", near: origin, within: range)
+        guard !query.terms.isEmpty else { return lexical }
+        let semantic = try vectorSearch(query.text, within: range)
+        var scores: [Int: Double] = [:]
+        for (rank, id) in lexical.enumerated() { scores[id] = 1.3 / Double(rank + 8) }
+        for (rank, id) in semantic.enumerated() { scores[id, default: 0] += 1 / Double(rank + 8) }
+        return scores.keys.sorted {
+            scores[$0]! == scores[$1]! ? $0 < $1 : scores[$0]! > scores[$1]!
+        }
+    }
+
+    private func vectorSearch(_ text: String, within range: Range<Int>) throws -> [Int] {
+        let language = NLLanguageRecognizer.dominantLanguage(for: text) ?? .english
+        guard let embedding = NLEmbedding.sentenceEmbedding(for: language),
+              let query = embedding.vector(for: String(text.prefix(400))) else { return [] }
+        let model = "\(language.rawValue)-\(embedding.revision)-\(query.count)"
+        func normalized(_ values: [Double]) -> [Float] {
+            let norm = max(1e-10, sqrt(values.reduce(0) { $0 + $1 * $1 }))
+            return values.map { Float($0 / norm) }
+        }
+        let unit = normalized(query)
+        var results: [(Int, Float)] = []
+        var cached = Set<Int>()
+        func score(_ id: Int, _ vector: [Float]) {
+            guard unit.count == vector.count else { return }
+            cached.insert(id)
+            let similarity = vDSP.dot(unit, vector)
+            if similarity > 0.35 { results.append((id, similarity)) }
+        }
+        try run("SELECT id,value FROM vectors WHERE model=? AND id>=? AND id<?", [model, String(range.lowerBound), String(range.upperBound)]) {
+            guard let data = Data(base64Encoded: String(cString: sqlite3_column_text($0, 1))),
+                  data.count == unit.count * MemoryLayout<Float>.size else { return }
+            let vector = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            score(Int(sqlite3_column_int64($0, 0)), vector)
+        }
+        let missing = try passageIDs(in: range).filter { !cached.contains($0) }
+        // Build lazily in bounded batches. A missing language asset leaves BM25 intact.
+        try transaction {
+            for id in DocumentSearch.sample(missing, count: 128) {
+                try Task.checkCancellation()
+                let body = try body(id)
+                guard let raw = embedding.vector(for: String(body.prefix(500))) else { continue }
+                let vector = normalized(raw)
+                let value = vector.withUnsafeBytes { Data($0).base64EncodedString() }
+                try run("INSERT OR REPLACE INTO vectors VALUES(?,?,?)", [String(id), model, value])
+                score(id, vector)
+            }
+        }
+        return results.sorted { $0.1 > $1.1 }.prefix(16).map(\.0)
     }
 }

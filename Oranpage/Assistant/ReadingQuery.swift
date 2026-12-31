@@ -162,6 +162,7 @@ struct ReadingQuery {
                                                            withTemplate: "")
         let id = #"([0-9]+(?:\.[0-9]+)*[a-z]?|[零一二三四五六七八九十百]+)(?![0-9]|\.[0-9])"#
         let types = [
+            ("algorithm", #"(?:算法|(?<![a-z])algorithm)\s*"# + id),
             ("fig", #"(?:图|(?<![a-z])fig(?:ure)?\.?)\s*"# + id),
             ("tbl", #"(?:表|(?<![a-z])table)\s*"# + id),
             ("eq", #"(?:公式|式|(?<![a-z])eq(?:uation)?\.?|\\tag)\s*[(\{]?\s*"# + id),

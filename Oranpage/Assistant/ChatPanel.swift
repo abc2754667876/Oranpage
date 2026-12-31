@@ -10,6 +10,7 @@ struct ChatPanel: View {
     @AppStorage("vendor") private var vendor = Provider.openAI.rawValue
     @AppStorage("model") private var model = Provider.openAI.models[0]
     @State private var settings = false
+    @State private var editingDirection = false
     @State private var showingHistory = false
     @State private var hoveredChat: UUID?
     @State private var rename = false
@@ -23,6 +24,10 @@ struct ChatPanel: View {
     private var current: Entry? {
         guard let entry = library.find(desk.current), entry.kind.isDocument else { return nil }
         return entry
+    }
+    private var files: [Entry] {
+        library.items.filter { $0.kind.isDocument && $0.project == project.uid && library.visible($0) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
     private var thread: Entry? { library.find(session.selected) }
 
@@ -41,6 +46,9 @@ struct ChatPanel: View {
             }
             composer
         }
+        .sheet(isPresented: $editingDirection) {
+            DirectionEditor(project: project, direction: project.content).environmentObject(library)
+        }
         .sheet(isPresented: $settings) { Preferences().environmentObject(library).tint(.primary) }
         .alert("重命名对话", isPresented: $rename) {
             TextField("标题", text: $title)
@@ -57,6 +65,9 @@ struct ChatPanel: View {
         }
         .onChange(of: session.reference?.text) { value in if value != nil { focused = true } }
         .onAppear { focused = session.reference != nil }
+        .onChange(of: session.scope) { scope in
+            if scope == .general { session.reference = nil }
+        }
         .task(id: current?.uid) {
             pendingPages = 0
             guard let current, current.kind == .pdf else { return }
@@ -89,6 +100,25 @@ struct ChatPanel: View {
                 Text("新对话").font(.headline).lineLimit(1)
             }
             Spacer(minLength: 0)
+            Menu {
+                Section("科研助手") {
+                    ForEach(ResearchTask.allCases, id: \.self) { task in
+                        Button(task.rawValue) {
+                            session.draft = task.prompt + (session.draft.isEmpty ? "" : "。关注 " + session.draft)
+                            focused = true
+                        }
+                        .disabled(session.scope == .general || session.reference != nil)
+                    }
+                }
+                Divider()
+                Button { editingDirection = true } label: {
+                    Label("项目研究方向", systemImage: "scope")
+                }
+            } label: {
+                Image(systemName: "graduationcap")
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("科研助手").help("科研助手与研究方向").disabled(session.running)
             Button { showingHistory = true } label: {
                 if #available(macOS 15, iOS 18, *) {
                     Image(systemName: "clock.arrow.trianglehead.counterclockwise.rotate.90")
@@ -168,7 +198,7 @@ struct ChatPanel: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if let thread {
                         Transcript(thread: thread, saved: $saved, project: project,
-                                   streamingMessages: session.streamingMessages) {
+                                   streamingMessages: session.streamingMessages, modal: modal) {
                             proxy.scrollTo("end")
                         }
                     } else {
@@ -176,7 +206,7 @@ struct ChatPanel: View {
                             Image(systemName: "text.bubble").font(.system(size: 32, weight: .light))
                             Text("询问文献").font(.headline)
                             if current != nil {
-                                ForEach(["概括核心观点", "解释研究方法", "有哪些局限？"], id: \.self) { prompt in
+                                ForEach(["概括核心观点", "解释研究方法", "有哪些局限？", "总结全文", "翻译全文"], id: \.self) { prompt in
                                     Button(prompt) { session.draft = prompt; focused = true }
                                         .buttonStyle(.plain).font(.callout).padding(.horizontal, 14).padding(.vertical, 9)
                                         .background(.primary.opacity(0.06), in: Capsule())
@@ -203,7 +233,10 @@ struct ChatPanel: View {
                     Button { session.reference = nil } label: { Image(systemName: "xmark.circle.fill") }
                 }.font(.caption).foregroundStyle(.secondary)
             }
-            if let current {
+            if session.running {
+                Text(session.progress).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if let current, session.scope != .general, session.scope != .selected {
                 Label(current.title, systemImage: current.kind.icon)
                     .lineLimit(1).foregroundStyle(.secondary).font(.caption)
                 if pendingPages > 0 {
@@ -211,24 +244,50 @@ struct ChatPanel: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let extra = library.find(session.extra), extra.uid != current?.uid, library.visible(extra) {
-                Button { session.extra = nil } label: {
-                    Label(extra.title, systemImage: "xmark.circle").font(.caption).lineLimit(1)
+            if session.scope == .selected {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(files.filter { session.documents.contains($0.uid) }, id: \.uid) { file in
+                            Button { session.documents.remove(file.uid) } label: {
+                                Label(file.title, systemImage: "xmark.circle").font(.caption)
+                            }
+                        }
+                        if session.documents.isEmpty { Text("点击回形针选择一份或多份文献").font(.caption) }
+                    }
                 }
             }
-            TextField("提问", text: $session.draft, axis: .vertical)
+            if session.scope != .general, session.reference == nil, !session.draft.isEmpty,
+               let task = ResearchTask.detect(ReadingQuery(session.draft)) {
+                Text(task.rawValue + " · 逐篇提取证据，最多 12 份" + (project.content.isEmpty ? "" : " · 使用项目研究方向"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            TextField(session.scope == .general ? "通用提问" : "提问，使用 @ 指定文献", text: $session.draft, axis: .vertical)
                 .lineLimit(1...7).textFieldStyle(.plain).focused($focused)
                 .onSubmit { send() }
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Menu {
-                    ForEach(library.items.filter {
-                        $0.kind.isDocument && $0.project == project.uid && $0.uid != current?.uid && library.visible($0)
-                    }, id: \.uid) { file in
-                        Button { session.extra = file.uid } label: { Label(file.title, systemImage: file.kind.icon) }
+                    ForEach(ReadingScope.allCases, id: \.self) { scope in
+                        Button { session.scope = scope } label: {
+                            if session.scope == scope { Label(scope.rawValue, systemImage: "checkmark") }
+                            else { Text(scope.rawValue) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) { Text(session.scope.rawValue); Image(systemName: "chevron.down") }.font(.caption)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("阅读范围")
+                Menu {
+                    ForEach(files, id: \.uid) { file in
+                        Button {
+                            session.scope = .selected
+                            if !session.documents.insert(file.uid).inserted { session.documents.remove(file.uid) }
+                        } label: {
+                            let folder = library.find(file.parent)?.title ?? ""
+                            Label("\(file.title) · \(folder)", systemImage: session.documents.contains(file.uid) ? "checkmark" : file.kind.icon)
+                        }
                     }
                 } label: {
                     Image(systemName: "paperclip")
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("引用项目文献")
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("指定文献，可多选")
                 models
                 Spacer(minLength: 0)
                 if provider.supportsThinking(model) {
@@ -293,6 +352,8 @@ private struct Transcript: View {
     @Binding var saved: UUID?
     let project: Entry
     let streamingMessages: [Message]?
+    let modal: Bool
+    @EnvironmentObject private var desk: Desk
     let scrollToEnd: () -> Void
     @EnvironmentObject private var library: Library
 
@@ -310,17 +371,48 @@ private struct Transcript: View {
                 .padding(.leading, 24).frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    RenderedReply(text: item.content) {
+                    RenderedReply(text: item.content, citations: item.citations ?? [], cite: open) {
                         if item.id == lastID { scrollToEnd() }
                     }
                     if item.id == streamingMessages?.last?.id {
                         if item.content.isEmpty { ProgressView().controlSize(.small) }
                     } else {
+                        if let studies = item.studies {
+                            StudyLedger(studies: studies, citations: item.citations ?? [], open: open)
+                        } else {
+                            ForEach(item.citations ?? []) { cite in
+                                Button { open(cite) } label: {
+                                    Text(cite.label).lineLimit(2).multilineTextAlignment(.leading).font(.caption)
+                                }.buttonStyle(.plain).foregroundStyle(.secondary).help(cite.snippet)
+                            }
+                        }
+                        if let gaps = item.metrics?.unresolved, !gaps.isEmpty {
+                            Text("尚未核实 · " + gaps.joined(separator: "、")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let artifact = library.find(item.artifactID), artifact.project == project.uid, library.visible(artifact) {
+                            Button("打开译文") {
+                                desk.open(artifact, in: library)
+                                if modal { desk.assistant = false }
+                            }
+                        }
+                        if let stats = item.metrics, let usage = stats.usage, !usage.isEmpty {
+                            let total = usage.reduce(0) { $0 + $1.input + $1.output }
+                            let qualifier = usage.contains(where: \.estimated) ? "约 " : ""
+
+                            Text("\(stats.rounds) 轮决策 · \(stats.calls) 次工具 · \(usage.count) 次请求 · \(qualifier)\(total) tokens"
+                                 + (stats.fallback ? " · 本地检索" : ""))
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                         replyActions(item)
                     }
                 }
             }
         }
+    }
+
+    private func open(_ citation: Citation) {
+        desk.reveal(citation, in: library, project: project.uid)
+        if modal { desk.assistant = false }
     }
 
     private func replyActions(_ item: Message) -> some View {
@@ -336,10 +428,75 @@ private struct Transcript: View {
                 #endif
             } label: { Image(systemName: "doc.on.doc") }.accessibilityLabel("复制").help("复制")
             Button {
-                library.create(.markdown, thread.title, in: project, text: item.content)
+                library.saveNote(item, title: thread.title, project: project)
                 saved = item.id
             } label: { Image(systemName: saved == item.id ? "checkmark" : "doc.badge.plus") }
             .accessibilityLabel("存为 Markdown").help("存为 Markdown")
         }.buttonStyle(.plain).foregroundStyle(.secondary)
+    }
+}
+
+private struct DirectionEditor: View {
+    let project: Entry
+    @State var direction: String
+    @EnvironmentObject private var library: Library
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("《\(project.title)》的研究方向") {
+                    TextEditor(text: $direction).frame(minHeight: 120)
+                    Text("\(direction.count) / 600").font(.caption).foregroundStyle(.secondary)
+                    Text("记录关注的问题、方法或实验条件。保存后会跨对话保留，并在本项目的科研分析中发送给所选模型。清空并保存即可移除。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("清空") { direction = "" }.disabled(direction.isEmpty)
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("项目研究方向")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { library.saveDirection(direction, project: project); dismiss() }
+                        .disabled(direction.count > 600)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 440, height: 350)
+        #endif
+    }
+}
+
+private struct StudyLedger: View {
+    let studies: [StudyReport]
+    let citations: [Citation]
+    let open: (Citation) -> Void
+
+    var body: some View {
+        DisclosureGroup("核对逐篇证据 · \(studies.count) 份") {
+            ForEach(studies, id: \.documentID) { study in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(study.title).fontWeight(.medium)
+                    if study.fallback { Text("仅有候选原文").foregroundStyle(.secondary) }
+                    ForEach(study.references.keys.sorted(), id: \.self) { field in
+                        if let ref = citations.first(where: { $0.id == study.references[field] && $0.documentID == study.documentID }) {
+                            Button { open(ref) } label: {
+                                Text("\(field) [\(ref.id)] · \(ref.snippet)").lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    ForEach(study.links ?? [], id: \.right) { link in
+                        Text("关系初判（待复核）" + link.line)
+                    }
+                    if !study.missing.isEmpty {
+                        Text("未核实 · " + study.missing.joined(separator: "、")).foregroundStyle(.secondary)
+                    }
+                    if study.pending > 0 { Text("还有 \(study.pending) 页待识别") }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+            }
+        }.font(.caption)
     }
 }

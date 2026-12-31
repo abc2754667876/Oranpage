@@ -31,6 +31,7 @@ final class PaperController: NSObject, ObservableObject, PDFPageOverlayViewProvi
     private weak var library: Library?
     private weak var entry: Entry?
     private var tracking = false
+    private var pendingCitation: Citation?
     private var observer: AnyCancellable?
     #if os(iOS)
     private var layers: [Int: PKCanvasView] = [:]
@@ -71,6 +72,7 @@ final class PaperController: NSObject, ObservableObject, PDFPageOverlayViewProvi
                 view.go(to: PDFDestination(page: target, at: CGPoint(x: bounds.minX, y: y)))
             }
             tracking = true
+            if let pendingCitation { reveal(pendingCitation) }
         }
     }
 
@@ -110,6 +112,24 @@ final class PaperController: NSObject, ObservableObject, PDFPageOverlayViewProvi
         let band = CGRect(x: visible.minX, y: visible.midY - 32, width: visible.width, height: 64)
         let text = sheet.selection(for: band)?.string ?? ""
         return ReadingFocus(page: document.index(for: sheet), offset: max(0, min(1, offset)), text: text)
+    }
+
+    func reveal(_ citation: Citation) {
+        guard tracking else { pendingCitation = citation; return }
+        pendingCitation = nil
+        let index = citation.page ?? 0
+        guard let sheet = view.document?.page(at: index) else { return }
+        view.highlightedSelections = []
+        go(index)
+        guard let text = sheet.string, !citation.snippet.isEmpty else { return }
+        let start = min(text.count, max(0, citation.block - PassageStore.key(index)))
+        let from = text.index(text.startIndex, offsetBy: start)
+        let sample = String(citation.snippet.prefix(90))
+        guard let match = text.range(of: sample, range: from..<text.endIndex) ?? text.range(of: sample),
+              let target = sheet.selection(for: NSRange(match, in: text)) else { return }
+        target.color = .systemYellow.withAlphaComponent(0.45)
+        view.highlightedSelections = [target]
+        view.go(to: target)
     }
 
     func go(_ index: Int) {

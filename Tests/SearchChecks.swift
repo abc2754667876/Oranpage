@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import PDFKit
+import Vision
 
 private func makePaper() -> Data {
     let output = NSMutableData()
@@ -47,12 +48,29 @@ private func makeScan() -> Data {
 @MainActor
 func searchChecks(db: Library, directory: URL) async throws {
     let root = directory.appendingPathComponent("Search")
-    let search = DocumentSearch(directory: root)
+    let search = DocumentSearch(directory: root, recognitionLevel: .fast)
     let project = db.create(.project, "检索验证")
     let pdf = db.create(.pdf, "论文", in: project, data: makePaper())
     pdf.page = 110
     let paper = ReadingSource(pdf)
     await search.prepare(paper)
+    let indexedPaper = try await search.index(paper, focus: .init(), restricted: false)
+    let caption = try await search.read(.init(operation: .search_figures, query: "图 5"), index: indexedPaper, vision: false)
+    precondition(caption.evidence.first?.citation(1).page == 302)
+    let picture = try await search.read(.init(operation: .view_figure, page: 303), index: indexedPaper, vision: true)
+    guard let data = picture.evidence.first?.image, let bitmap = NSImage(data: data)?.bitmap else {
+        preconditionFailure("未返回可解码的图像")
+    }
+    var pixels = [UInt8](repeating: 255, count: 600 * 800)
+    pixels.withUnsafeMutableBytes { bytes in
+        let render = CGContext(data: bytes.baseAddress, width: 600, height: 800, bitsPerComponent: 8, bytesPerRow: 600,
+                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        render.draw(bitmap, in: CGRect(x: 0, y: 0, width: 600, height: 800))
+    }
+    precondition(pixels.contains { $0 < 100 } && pixels.contains { $0 > 240 }, "图页不能为空白")
+    let denied = try await search.read(.init(operation: .view_figure, page: 303), index: indexedPaper, vision: false)
+    precondition(denied.evidence.isEmpty)
+    try await visionChecks(db: db, project: project, document: pdf, search: search)
     let cases = [
         ("这里是怎么回事", "【阅读位置】第 111 页"),
         ("第 325 页讲的是什么", "number 325"),
@@ -96,7 +114,7 @@ func searchChecks(db: Library, directory: URL) async throws {
     precondition(tail.contains("蓝色光谱"))
     let anchor = try await search.excerpts(first, question: "这里", limit: 1800, focus: .init(text: "最后可见段落，蓝色光谱"))
     precondition(anchor.contains("蓝色光谱"))
-    let found = try await DocumentSearch(directory: root).excerpts(first, question: "什么是局部收敛性", limit: 2000)
+    let found = try await DocumentSearch(directory: root, recognitionLevel: .fast).excerpts(first, question: "什么是局部收敛性", limit: 2000)
     precondition(found.contains("局部收敛性"))
     text.content = "## 第三章 观察\n" + String(repeating: "本章讨论一般问题。", count: 1500) +
         "\n光谱测量发现红移。\n" + String(repeating: "普通内容。", count: 220) +
@@ -130,7 +148,7 @@ func searchChecks(db: Library, directory: URL) async throws {
         if await search.pendingPages(scan.uid) == 0 { break }
         try await Task.sleep(nanoseconds: 100_000_000)
     }
-    let indexed = try await DocumentSearch(directory: root).excerpts(scanned, question: "Rainbow", limit: 1800)
+    let indexed = try await DocumentSearch(directory: root, recognitionLevel: .fast).excerpts(scanned, question: "Rainbow", limit: 1800)
     precondition(indexed.lowercased().contains("rainbow") && !indexed.contains("仍在识别"), indexed)
     let chapterDoc = db.create(.markdown, "章节检索", in: project)
     try await sectionChecks(search, entry: chapterDoc)

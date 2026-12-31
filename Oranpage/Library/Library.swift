@@ -182,6 +182,7 @@ final class Library: ObservableObject {
         item.payload = data
         index[item.uid] = item
         items.append(item)
+        if kind == .markdown && text.contains("[[") && data == nil { linkNote(item) }
         flush()
         return item
     }
@@ -212,11 +213,95 @@ final class Library: ObservableObject {
         while let parent = queue.popLast() {
             for child in byParent[parent] ?? [] where ids.insert(child.uid).inserted { queue.append(child.uid) }
         }
+        // Links owned by another document must also disappear when their target is purged.
+        for item in items where item.kind == .relation {
+            if let id = UUID(uuidString: item.content), ids.contains(id) { ids.insert(item.uid) }
+        }
         let removed = items.filter { ids.contains($0.uid) }
         items.removeAll { ids.contains($0.uid) }
         ids.forEach { index[$0] = nil }
         removed.forEach(context.delete)
         Task { await DocumentSearch.shared.remove(ids) }
         flush()
+    }
+}
+
+enum DocumentRelation: String, CaseIterable {
+    case translation = "译文"
+    case supplement = "补充材料"
+    case note = "笔记"
+    case result = "实验结果"
+    case version = "新版本"
+}
+
+extension Library {
+    func setRelation(_ type: DocumentRelation?, from original: Entry, to target: Entry) {
+        guard original.uid != target.uid, original.kind.isDocument, target.kind.isDocument,
+              original.project == target.project, visible(original), visible(target) else { return }
+        let existing = items.first { $0.kind == .relation && $0.parent == original.uid && $0.content == target.uid.uuidString }
+        if let existing {
+            if let type {
+                existing.payload = nil
+                existing.title = type.rawValue
+                existing.modified = Date()
+                objectWillChange.send()
+                flush()
+            } else { purge(existing) }
+        } else if let type {
+            create(.relation, type.rawValue, in: original, text: target.uid.uuidString)
+        }
+    }
+}
+
+extension Library {
+    // Project entries have no document body. Store only the direction explicitly chosen by the user.
+    func saveDirection(_ value: String, project: Entry) {
+        guard project.kind == .project, visible(project) else { return }
+        project.content = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+        project.modified = Date()
+        objectWillChange.send()
+        flush()
+    }
+
+    @discardableResult
+    func saveNote(_ reply: Message, title: String, project: Entry) -> Entry {
+        let references = (reply.citations ?? []).filter { citation in
+            guard let item = find(citation.documentID) else { return false }
+            return item.project == project.uid && visible(item)
+        }
+        var body = reply.content
+        if let reports = reply.studies {
+            body += "\n\n## 证据核对\n\n" + reports.map { "- " + $0.line }.joined(separator: "\n")
+        }
+        if !references.isEmpty {
+            body += "\n\n## 原文位置\n\n" + references.map { "- " + $0.label }.joined(separator: "\n")
+        }
+        let note = create(.markdown, title, in: project, text: body)
+        for id in Set(references.map(\.documentID)) {
+            if let source = find(id) { setRelation(.note, from: source, to: note) }
+        }
+        return note
+    }
+
+    // Only unambiguous wiki links create automatic associations. Never replace manual links.
+    func linkNote(_ note: Entry) {
+        guard note.kind == .markdown, note.payload == nil, visible(note) else { return }
+        let marker = Data("wiki-v1".utf8)
+        let existing = items.filter { $0.kind == .relation && $0.content == note.uid.uuidString }
+        guard note.content.contains("[[") || !existing.isEmpty else { return }
+        let candidates = items.filter { $0.project == note.project && $0.kind.isDocument && $0.uid != note.uid && visible($0) }
+        let names = Dictionary(grouping: candidates, by: { $0.title.lowercased() })
+        let text = note.content.lowercased()
+        let linked = names.compactMap { name, documents -> Entry? in
+            guard documents.count == 1, text.contains("[[\(name)]]") else { return nil }
+            return documents.first
+        }
+        let existingParents = Set(existing.compactMap(\.parent))
+        for link in existing where link.payload == marker && !linked.contains(where: { $0.uid == link.parent }) {
+            purge(link)
+        }
+        for source in linked where !existingParents.contains(source.uid) {
+            create(.relation, DocumentRelation.note.rawValue, in: source, text: note.uid.uuidString, data: marker)
+        }
     }
 }

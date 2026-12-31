@@ -148,6 +148,24 @@ struct ItemActions: View {
                 Label("在分栏中打开", systemImage: "rectangle.split.2x1")
             }
         }
+        if item.kind.isDocument {
+            Menu("关联文献") {
+                let candidates = library.items.filter {
+                    $0.project == item.project && $0.kind.isDocument && $0.uid != item.uid && library.visible($0)
+                }
+                let existing = library.items.filter { $0.parent == item.uid && $0.kind == .relation }
+                if candidates.isEmpty { Text("项目中暂无其他文献") }
+                ForEach(candidates, id: \.uid) { other in
+                    let type = existing.first { $0.content == other.uid.uuidString }?.title
+                    Menu(other.title + (type.map { " · " + $0 } ?? "")) {
+                        ForEach(DocumentRelation.allCases, id: \.self) { relation in
+                            Button(relation.rawValue) { library.setRelation(relation, from: item, to: other) }
+                        }
+                        if type != nil { Button("解除关联") { library.setRelation(nil, from: item, to: other) } }
+                    }
+                }
+            }
+        }
         Button { desk.prompt(item.kind, edit: item) } label: { Label("重命名", systemImage: "pencil") }
         Button(role: .destructive) {
             library.toggleTrash(item)

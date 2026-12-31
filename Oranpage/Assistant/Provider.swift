@@ -131,3 +131,15 @@ enum KeyStore {
         ])
     }
 }
+
+extension Provider {
+    var visionModel: String? {
+        guard let id = UserDefaults.standard.string(forKey: "vision.\(self.id)"), !id.isEmpty else { return nil }
+        return id
+    }
+
+    func supportsImages(_ model: String) -> Bool {
+        self == .openAI || self == .minimax || model.hasPrefix("kimi-k2.") ||
+        model.hasPrefix("qwen3.5") || model == "deepseek-flash"
+    }
+}
